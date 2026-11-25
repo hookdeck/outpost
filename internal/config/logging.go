@@ -130,6 +130,7 @@ func (c *Config) LogConfigurationSummary() []zap.Field {
 		// Log batcher
 		zap.Int("log_batch_threshold_seconds", c.LogBatchThresholdSeconds),
 		zap.Int("log_batch_size", c.LogBatchSize),
+		zap.Int("log_batch_max_bytes", c.LogBatchMaxBytes),
 
 		// Telemetry
 		zap.Bool("telemetry_disabled", c.Telemetry.Disabled || c.DisableTelemetry),
