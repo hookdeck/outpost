@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Badge from "../../../common/Badge/Badge";
 import Button from "../../../common/Button/Button";
 import "./Attempts.scss";
@@ -15,6 +15,7 @@ import {
 } from "../../../common/Icons";
 import RetryDeliveryButton from "../../../common/RetryDeliveryButton/RetryDeliveryButton";
 import { Checkbox } from "../../../common/Checkbox/Checkbox";
+import SearchInput from "../../../common/SearchInput/SearchInput";
 import {
   Route,
   Routes,
@@ -37,7 +38,23 @@ const Attempts: React.FC<AttemptsProps> = ({
 }) => {
   const [timeRange, setTimeRange] = useState("24h");
   const { attempt_id: attemptId } = useParams<{ attempt_id: string }>();
-  const { status, topics, pagination, urlSearchParams } = useAttemptFilter();
+  const { status, topics, eventId, pagination, urlSearchParams } =
+    useAttemptFilter();
+  const [eventIdInput, setEventIdInput] = useState(eventId.value);
+
+  // Keep the input in sync when the filter is set from elsewhere
+  // (e.g. the "filter by event" button in the attempt details drawer).
+  useEffect(() => {
+    setEventIdInput(eventId.value);
+  }, [eventId.value]);
+
+  // Debounce typing so we don't query the API on every keystroke.
+  useEffect(() => {
+    const trimmed = eventIdInput.trim();
+    if (trimmed === eventId.value) return;
+    const timeout = setTimeout(() => eventId.set(trimmed), 300);
+    return () => clearTimeout(timeout);
+  }, [eventIdInput, eventId.value]);
 
   const queryUrl = useMemo(() => {
     const searchParams = new URLSearchParams(urlSearchParams);
@@ -82,6 +99,10 @@ const Attempts: React.FC<AttemptsProps> = ({
 
   const topicsList = CONFIGS.TOPICS.split(",");
 
+  // With the details drawer open the table is too narrow for both IDs, and the
+  // selected attempt's ID is already shown in the drawer.
+  const showAttemptIdColumn = !attemptId;
+
   const table_rows = attemptsList?.models
     ? attemptsList.models.map((attempt) => {
         const event = attempt.event ? (attempt.event as EventSummary) : null;
@@ -117,7 +138,16 @@ const Attempts: React.FC<AttemptsProps> = ({
               />
             </span>,
             <span className="mono-s">{event?.topic || "-"}</span>,
-            <span className="mono-s">{attempt.id}</span>,
+            <span className="mono-s">
+              <span>{attempt.event_id}</span>
+            </span>,
+            ...(showAttemptIdColumn
+              ? [
+                  <span className="mono-s">
+                    <span>{attempt.id}</span>
+                  </span>,
+                ]
+              : []),
           ],
           onClick: () => navigateAttempt(`/${attempt.id}`),
         };
@@ -132,6 +162,14 @@ const Attempts: React.FC<AttemptsProps> = ({
           <Badge text={attemptsList?.models.length ?? 0} size="s" />
         </h2>
         <div className="destination-attempts__header-filters">
+          <div className="destination-attempts__header-search">
+            <SearchInput
+              value={eventIdInput}
+              onChange={setEventIdInput}
+              placeholder="Filter by event ID"
+            />
+          </div>
+
           <Dropdown
             trigger_icon={<CalendarIcon />}
             trigger={`Last ${timeRange}`}
@@ -243,10 +281,12 @@ const Attempts: React.FC<AttemptsProps> = ({
             },
             {
               header: "Topic",
+              width: showAttemptIdColumn ? 160 : undefined,
             },
             {
-              header: "Attempt ID",
+              header: "Event ID",
             },
+            ...(showAttemptIdColumn ? [{ header: "Attempt ID" }] : []),
           ]}
           rows={table_rows}
           footer={
@@ -315,6 +355,11 @@ const useAttemptFilter = () => {
     set: (value: string) => handleFilterChange("status", value || null),
   };
 
+  const eventId = {
+    value: searchParams.get("event_id") || "",
+    set: (value: string) => handleFilterChange("event_id", value || null),
+  };
+
   const topics = {
     value: searchParams.getAll("topic"),
     set: (value: string[]) => {
@@ -381,6 +426,7 @@ const useAttemptFilter = () => {
   return {
     status,
     topics,
+    eventId,
     pagination,
     urlSearchParams,
   };

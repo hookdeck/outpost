@@ -23,6 +23,10 @@
       flex-wrap: wrap;
     }
 
+    &-search .search_input {
+      min-width: 280px;
+    }
+
     &-title .badge {
       color: currentColor;
     }
