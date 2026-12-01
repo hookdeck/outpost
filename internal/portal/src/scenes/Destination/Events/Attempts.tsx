@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import Badge from "../../../common/Badge/Badge";
 import Button from "../../../common/Button/Button";
 import "./Attempts.scss";
@@ -15,7 +15,6 @@ import {
 } from "../../../common/Icons";
 import RetryDeliveryButton from "../../../common/RetryDeliveryButton/RetryDeliveryButton";
 import { Checkbox } from "../../../common/Checkbox/Checkbox";
-import SearchInput from "../../../common/SearchInput/SearchInput";
 import {
   Route,
   Routes,
@@ -26,6 +25,7 @@ import {
 } from "react-router-dom";
 import CONFIGS from "../../../config";
 import AttemptDetails from "./AttemptDetails";
+import EventIdSearch from "./EventIdSearch";
 
 interface AttemptsProps {
   destination: any;
@@ -40,21 +40,6 @@ const Attempts: React.FC<AttemptsProps> = ({
   const { attempt_id: attemptId } = useParams<{ attempt_id: string }>();
   const { status, topics, eventId, pagination, urlSearchParams } =
     useAttemptFilter();
-  const [eventIdInput, setEventIdInput] = useState(eventId.value);
-
-  // Keep the input in sync when the filter is set from elsewhere
-  // (e.g. the "filter by event" button in the attempt details drawer).
-  useEffect(() => {
-    setEventIdInput(eventId.value);
-  }, [eventId.value]);
-
-  // Debounce typing so we don't query the API on every keystroke.
-  useEffect(() => {
-    const trimmed = eventIdInput.trim();
-    if (trimmed === eventId.value) return;
-    const timeout = setTimeout(() => eventId.set(trimmed), 300);
-    return () => clearTimeout(timeout);
-  }, [eventIdInput, eventId.value]);
 
   const queryUrl = useMemo(() => {
     const searchParams = new URLSearchParams(urlSearchParams);
@@ -99,9 +84,18 @@ const Attempts: React.FC<AttemptsProps> = ({
 
   const topicsList = CONFIGS.TOPICS.split(",");
 
-  // With the details drawer open the table is too narrow for both IDs, and the
-  // selected attempt's ID is already shown in the drawer.
-  const showAttemptIdColumn = !attemptId;
+  // The details drawer opens when an attempt is selected. It leaves the table
+  // too narrow for both IDs, so the Attempt ID column (already shown in the
+  // drawer) is hidden while it is open.
+  const isDetailsOpen = Boolean(attemptId);
+
+  const table_columns = [
+    { header: "Delivered At", width: 160 },
+    { header: "Status", width: 160 },
+    { header: "Topic", width: isDetailsOpen ? undefined : 160 },
+    { header: "Event ID" },
+    isDetailsOpen ? null : { header: "Attempt ID" },
+  ].filter((column) => column !== null);
 
   const table_rows = attemptsList?.models
     ? attemptsList.models.map((attempt) => {
@@ -141,14 +135,12 @@ const Attempts: React.FC<AttemptsProps> = ({
             <span className="mono-s">
               <span>{attempt.event_id}</span>
             </span>,
-            ...(showAttemptIdColumn
-              ? [
-                  <span className="mono-s">
-                    <span>{attempt.id}</span>
-                  </span>,
-                ]
-              : []),
-          ],
+            isDetailsOpen ? null : (
+              <span className="mono-s">
+                <span>{attempt.id}</span>
+              </span>
+            ),
+          ].filter((entry) => entry !== null),
           onClick: () => navigateAttempt(`/${attempt.id}`),
         };
       })
@@ -163,11 +155,7 @@ const Attempts: React.FC<AttemptsProps> = ({
         </h2>
         <div className="destination-attempts__header-filters">
           <div className="destination-attempts__header-search">
-            <SearchInput
-              value={eventIdInput}
-              onChange={setEventIdInput}
-              placeholder="Filter by event ID"
-            />
+            <EventIdSearch value={eventId.value} onChange={eventId.set} />
           </div>
 
           <Dropdown
@@ -266,28 +254,11 @@ const Attempts: React.FC<AttemptsProps> = ({
 
       <div
         className={`destination-attempts__table ${
-          attemptId ? "destination-attempts__table--active" : ""
+          isDetailsOpen ? "destination-attempts__table--active" : ""
         }`}
       >
         <Table
-          columns={[
-            {
-              header: "Delivered At",
-              width: 160,
-            },
-            {
-              header: "Status",
-              width: 160,
-            },
-            {
-              header: "Topic",
-              width: showAttemptIdColumn ? 160 : undefined,
-            },
-            {
-              header: "Event ID",
-            },
-            ...(showAttemptIdColumn ? [{ header: "Attempt ID" }] : []),
-          ]}
+          columns={table_columns}
           rows={table_rows}
           footer={
             <div className="table__footer">
