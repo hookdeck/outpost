@@ -8,22 +8,17 @@ interface EventIdSearchProps {
   onChange: (value: string) => void;
 }
 
-// Search box for the event_id filter. It keeps its own draft so typing stays
-// responsive, and only applies the filter once the user pauses.
 const EventIdSearch: React.FC<EventIdSearchProps> = ({ value, onChange }) => {
   const [draft, setDraft] = useState(value);
   const [prevValue, setPrevValue] = useState(value);
   const debounceRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
-  // Show filter changes made elsewhere, like the details drawer's filter
-  // button. Adjusting state during render avoids an extra Effect pass:
-  // https://react.dev/learn/you-might-not-need-an-effect#adjusting-some-state-when-a-prop-changes
+  // Pick up filter changes made elsewhere, e.g. the details drawer's button.
   if (value !== prevValue) {
     setPrevValue(value);
     setDraft(value);
   }
 
-  // Don't apply a pending filter after the component is gone.
   useEffect(() => () => clearTimeout(debounceRef.current), []);
 
   const handleChange = (next: string) => {

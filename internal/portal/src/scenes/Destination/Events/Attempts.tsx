@@ -84,9 +84,7 @@ const Attempts: React.FC<AttemptsProps> = ({
 
   const topicsList = CONFIGS.TOPICS.split(",");
 
-  // The details drawer opens when an attempt is selected. It leaves the table
-  // too narrow for both IDs, so the Attempt ID column (already shown in the
-  // drawer) is hidden while it is open.
+  // The drawer shows the attempt ID and leaves no room for both ID columns.
   const isDetailsOpen = Boolean(attemptId);
 
   const table_columns = [
