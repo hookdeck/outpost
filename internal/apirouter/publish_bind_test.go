@@ -57,7 +57,7 @@ func TestAPI_Publish_BodyBinding(t *testing.T) {
 		{name: "data truncated", body: `{"tenant_id":"t1","data":{"a":`, want: invalidJSONBody},
 		{name: "data key in another case", body: `{"tenant_id":"t1","DATA":{"a":1}}`, accept: true},
 		{name: "declared over the limit", body: strings.Repeat("x", 2048), status: http.StatusRequestEntityTooLarge, want: tooLargeBody},
-		{name: "undeclared over the limit", body: valid + strings.Repeat(" ", 2048), length: -1, accept: true},
+		{name: "undeclared complete value then bytes over the limit", body: valid + strings.Repeat(" ", 2048), length: -1, status: http.StatusRequestEntityTooLarge, want: tooLargeBody},
 		{name: "undeclared incomplete value over the limit", body: `{"tenant_id":"t1","data":{"a":"` + strings.Repeat("x", 2048), length: -1, status: http.StatusRequestEntityTooLarge, want: tooLargeBody},
 	}
 

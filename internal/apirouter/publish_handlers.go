@@ -1,6 +1,7 @@
 package apirouter
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
 	"github.com/hookdeck/outpost/internal/idempotence"
 	"github.com/hookdeck/outpost/internal/idgen"
 	"github.com/hookdeck/outpost/internal/logging"
@@ -36,7 +38,7 @@ func NewPublishHandlers(
 
 func (h *PublishHandlers) Ingest(c *gin.Context) {
 	var publishedEvent PublishedEvent
-	if err := c.ShouldBindJSON(&publishedEvent); err != nil {
+	if err := bindPublishedEvent(c.Request, &publishedEvent); err != nil {
 		AbortWithValidationError(c, err)
 		return
 	}
@@ -79,6 +81,61 @@ func (h *PublishHandlers) Ingest(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusAccepted, result)
+}
+
+// maxBodyPresizeBytes matches the default event size limit. A request body is
+// buffered up front only to this size; the rest of a larger one is buffered as
+// it arrives, so a declared Content-Length that is never delivered costs
+// nothing.
+const maxBodyPresizeBytes = 1 << 20
+
+// bindPublishedEvent reads the body into one buffer and decodes it, so the
+// event data is a sub-slice of that buffer instead of a copy, and validates
+// the result like gin's JSON binding. Reading stops at the limit that
+// RequestBodyLimitMiddleware sets on the body, so a chunked body whose JSON
+// value is complete but is followed by bytes past the limit is rejected.
+func bindPublishedEvent(req *http.Request, event *PublishedEvent) error {
+	if req.Body == nil {
+		return errors.New("invalid request")
+	}
+	var buf bytes.Buffer
+	// ReadFrom grows when less than MinRead is free, which would double a
+	// buffer that fits the body exactly.
+	buf.Grow(int(min(max(req.ContentLength, 0), maxBodyPresizeBytes)) + bytes.MinRead)
+	if _, err := buf.ReadFrom(req.Body); err != nil {
+		return err
+	}
+	body := buf.Bytes()
+	decoder := &publishedEventDecoder{event, dataRef{&event.Data}}
+	err := json.Unmarshal(body, decoder)
+	var syntaxErr *json.SyntaxError
+	if errors.As(err, &syntaxErr) && syntaxErr.Offset > 0 && json.Valid(body[:syntaxErr.Offset-1]) {
+		// A complete value precedes the error byte, so the error is trailing
+		// data. json.Decoder stops after the first value; Unmarshal rejects
+		// what follows.
+		err = json.Unmarshal(body[:syntaxErr.Offset-1], decoder)
+	}
+	if err != nil {
+		return err
+	}
+	return binding.Validator.ValidateStruct(event)
+}
+
+// dataRef decodes a JSON value into *Data by keeping the sub-slice of the input
+// that json.Unmarshal passes, instead of copying it like json.RawMessage does.
+// The capacity is capped so an append can't write into the rest of the body.
+type dataRef struct{ dst *json.RawMessage }
+
+func (r dataRef) UnmarshalJSON(b []byte) error {
+	*r.dst = b[:len(b):len(b)]
+	return nil
+}
+
+// publishedEventDecoder decodes a PublishedEvent with Data kept as a sub-slice
+// of the input: its shallower Data field shadows PublishedEvent.Data.
+type publishedEventDecoder struct {
+	*PublishedEvent
+	Data dataRef `json:"data"`
 }
 
 type PublishedEvent struct {
