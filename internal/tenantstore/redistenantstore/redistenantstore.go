@@ -859,6 +859,7 @@ func (s *store) MatchEvent(ctx context.Context, event models.Event, allowWildcar
 
 	var matched []string
 	now := time.Now()
+	input := models.NewFilterInput(event)
 
 	for _, ds := range destinationSummaryList {
 		if ds.Disabled || ds.expired(now) {
@@ -870,7 +871,7 @@ func (s *store) MatchEvent(ctx context.Context, event models.Event, allowWildcar
 		if event.Topic != "" && !ds.Topics.MatchTopic(event.Topic, allowWildcards) {
 			continue
 		}
-		if !models.MatchFilter(ds.Filter, event) {
+		if !input.Match(ds.Filter) {
 			continue
 		}
 		matched = append(matched, ds.ID)

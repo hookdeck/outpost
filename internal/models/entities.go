@@ -91,10 +91,34 @@ func (d *Destination) MatchEvent(event Event, allowWildcards bool) bool {
 // MatchFilter checks if the given event matches the filter.
 // Returns true if no filter is set (nil or empty) or if the event matches the filter.
 func MatchFilter(filter Filter, event Event) bool {
+	return NewFilterInput(event).Match(filter)
+}
+
+// FilterInput parses the event data on the first Match with a filter and reuses
+// it. Use one per event; not safe for concurrent use.
+type FilterInput struct {
+	event Event
+	input map[string]any
+}
+
+func NewFilterInput(event Event) *FilterInput {
+	return &FilterInput{event: event}
+}
+
+func (f *FilterInput) Match(filter Filter) bool {
 	if len(filter) == 0 {
 		return true
 	}
-	// Build the filter input from the event
+	// Possible further saving: filters on id, topic or metadata alone don't
+	// need data, so the parse could be skipped when no filter references data.
+	// That needs a walk of each filter (including $or/$and) for a data key.
+	if f.input == nil {
+		f.input = buildFilterInput(f.event)
+	}
+	return simplejsonmatch.Match(f.input, map[string]any(filter))
+}
+
+func buildFilterInput(event Event) map[string]any {
 	filterInput := map[string]any{
 		"id":       event.ID,
 		"topic":    event.Topic,
@@ -118,7 +142,7 @@ func MatchFilter(filter Filter, event Event) bool {
 	if err == nil && parsed != nil {
 		filterInput["data"] = parsed
 	}
-	return simplejsonmatch.Match(filterInput, map[string]any(filter))
+	return filterInput
 }
 
 type Event struct {
