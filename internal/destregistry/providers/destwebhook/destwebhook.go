@@ -1150,7 +1150,7 @@ func (p *WebhookPublisher) Format(ctx context.Context, event *models.Event) (*ht
 	// Compat headers go on before the primary ones so the primary scheme wins
 	// on a name conflict.
 	if p.compatSM != nil {
-		if err := p.compat.apply(req, p.compatSM, payload); err != nil {
+		if err := p.compat.apply(req, p.compatSM, payload, rawBody); err != nil {
 			return nil, err
 		}
 	}
@@ -1179,7 +1179,7 @@ func (p *WebhookPublisher) Format(ctx context.Context, event *models.Event) (*ht
 		req.Header.Set(name, value)
 	}
 
-	if err := p.primary.apply(req, p.sm, payload); err != nil {
+	if err := p.primary.apply(req, p.sm, payload, rawBody); err != nil {
 		return nil, err
 	}
 

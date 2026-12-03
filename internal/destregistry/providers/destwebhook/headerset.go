@@ -193,7 +193,7 @@ func (h *headerSet) names() []string {
 	return names
 }
 
-func (h *headerSet) apply(req *http.Request, sm *SignatureManager, payload SignaturePayload) error {
+func (h *headerSet) apply(req *http.Request, sm *SignatureManager, payload SignaturePayload, rawBody []byte) error {
 	for _, header := range h.headers {
 		value, err := header.render(payload)
 		if err != nil {
@@ -204,7 +204,7 @@ func (h *headerSet) apply(req *http.Request, sm *SignatureManager, payload Signa
 	if h.signatureName == "" || sm == nil {
 		return nil
 	}
-	value, err := sm.GenerateSignatureHeader(payload)
+	value, err := sm.generateSignatureHeader(payload, rawBody)
 	if err != nil {
 		return err
 	}
