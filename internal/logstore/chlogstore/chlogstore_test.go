@@ -640,3 +640,65 @@ func TestInsertMany_LargeBatchFlushesIntoBlocks(t *testing.T) {
 	assert.EqualValues(t, n, events)
 	assert.EqualValues(t, n, attempts)
 }
+
+func TestInsertMany_LargeBatchAllocationBudget(t *testing.T) {
+	testutil.CheckIntegrationTest(t)
+	if raceEnabled {
+		t.Skip("race detector changes allocations")
+	}
+
+	chDB := setupClickHouseConnection(t)
+	ctx := context.Background()
+	store := NewLogStore(chDB, "")
+
+	const (
+		n         = 16
+		entrySize = 1 << 20
+	)
+	tenantID, destID := "budget_tenant", "budget_dest"
+	t0 := time.Now().Truncate(time.Second).Add(-10 * time.Minute)
+	entries := make([]*models.LogEntry, 0, n)
+	for i := range n {
+		id := fmt.Sprintf("budget_evt_%02d", i)
+		data := json.RawMessage(`"` + strings.Repeat(string(rune('a'+i)), entrySize) + `"`)
+		entries = append(entries, &models.LogEntry{
+			Event: testutil.EventFactory.AnyPointer(
+				testutil.EventFactory.WithID(id),
+				testutil.EventFactory.WithTenantID(tenantID),
+				testutil.EventFactory.WithDestinationID(destID),
+				testutil.EventFactory.WithTime(t0),
+				testutil.EventFactory.WithData(data),
+			),
+			Attempt: testutil.AttemptFactory.AnyPointer(
+				testutil.AttemptFactory.WithID("att_"+id),
+				testutil.AttemptFactory.WithTenantID(tenantID),
+				testutil.AttemptFactory.WithEventID(id),
+				testutil.AttemptFactory.WithDestinationID(destID),
+				testutil.AttemptFactory.WithStatus("success"),
+				testutil.AttemptFactory.WithTime(t0),
+			),
+		})
+	}
+
+	// Warm up connections and pools so they are not counted.
+	require.NoError(t, store.InsertMany(ctx, entries))
+
+	var insertErr error
+	res := testing.Benchmark(func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if err := store.InsertMany(ctx, entries); err != nil {
+				insertErr = err
+			}
+		}
+	})
+	require.NoError(t, insertErr)
+	perInsert := uint64(res.AllocedBytesPerOp())
+
+	// string(e.Data) copies the payload once per table (~2x the batch). Without
+	// block flushes the driver's doubling column buffers add roughly 9x more;
+	// with them the total stays near 2x.
+	batchBytes := uint64(n) * entrySize
+	t.Logf("allocated per InsertMany: %d bytes (%.2fx the %d byte batch), N=%d", perInsert, float64(perInsert)/float64(batchBytes), batchBytes, res.N)
+	assert.Less(t, perInsert, 6*batchBytes, "InsertMany allocates too much client-side; are the block flushes still in place?")
+}
