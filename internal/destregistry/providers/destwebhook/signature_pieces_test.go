@@ -3,7 +3,6 @@ package destwebhook
 import (
 	"context"
 	"io"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -404,6 +403,9 @@ func TestWebhookPublisher_HeaderTemplatesStillGetTheBody(t *testing.T) {
 // allocates nothing proportional to the body. Rendering would allocate several
 // times its size, so the bound below has a wide margin either way.
 func TestWebhookPublisher_FormatDoesNotCopyBody(t *testing.T) {
+	if raceEnabled {
+		t.Skip("race detector changes allocations")
+	}
 	data := []byte(`{"k":"` + strings.Repeat("v", 4<<20) + `"}`)
 	for _, c := range []struct {
 		name   string
@@ -418,18 +420,17 @@ func TestWebhookPublisher_FormatDoesNotCopyBody(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			wp := newBodyStringPublisher(t, DefaultSignatureContentTmpl, c.compat)
 			event := &models.Event{ID: "evt_1", Topic: "t", Data: data}
-			const runs = 10
-			var before, after runtime.MemStats
-			runtime.GC()
-			runtime.ReadMemStats(&before)
-			for i := 0; i < runs; i++ {
-				if _, err := wp.Format(context.Background(), event); err != nil {
-					t.Fatal(err)
+			var formatErr error
+			perCall := testing.Benchmark(func(b *testing.B) {
+				b.ReportAllocs()
+				for i := 0; i < b.N; i++ {
+					if _, err := wp.Format(context.Background(), event); err != nil {
+						formatErr = err
+					}
 				}
-			}
-			runtime.ReadMemStats(&after)
-			perCall := (after.TotalAlloc - before.TotalAlloc) / runs
-			assert.Less(t, perCall, uint64(len(data)/4), "bytes allocated per Format")
+			}).AllocedBytesPerOp()
+			require.NoError(t, formatErr)
+			assert.Less(t, perCall, int64(len(data)/4), "bytes allocated per Format")
 		})
 	}
 }
