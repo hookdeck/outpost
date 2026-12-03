@@ -132,6 +132,9 @@ type Event struct {
 	// Nil when read from the log store without it (see logstore.ListAttemptRequest.Include).
 	Metadata Metadata `json:"metadata"`
 	// Empty when read from the log store without it (see logstore.ListAttemptRequest.Include).
+	//
+	// Read-only: it may share memory with the message it was decoded from.
+	// Never modify it in place.
 	Data Data `json:"data"`
 
 	// Telemetry data, must exist to properly trace events between publish receiver & delivery handler
