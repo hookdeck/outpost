@@ -652,6 +652,7 @@ func (d *WebhookDestination) CreatePublisher(ctx context.Context, destination *m
 		primary:              d.primary,
 		compat:               d.compat,
 		compatSM:             compatSM,
+		bodyString:           d.scheme.rendersBody || d.primary.readsBody() || (compatSM != nil && (d.compat.scheme.rendersBody || d.compat.readsBody())),
 		customHeaders:        config.CustomHeaders,
 		credentialHeaders:    config.CredentialHeaders,
 		maxResponseBodyBytes: d.maxResponseBodyBytes,
@@ -1090,6 +1091,9 @@ type WebhookPublisher struct {
 	customHeaders        map[string]string
 	credentialHeaders    map[string]string
 	maxResponseBodyBytes int
+	// bodyString is set when a template reads the body as a string, so Format
+	// builds one. Otherwise the body is signed from its bytes.
+	bodyString bool
 }
 
 func (p *WebhookPublisher) Close() error {
@@ -1144,7 +1148,9 @@ func (p *WebhookPublisher) Format(ctx context.Context, event *models.Event) (*ht
 		EventID:   event.ID,
 		Topic:     event.Topic,
 		Timestamp: now,
-		Body:      string(rawBody),
+	}
+	if p.bodyString {
+		payload.Body = string(rawBody)
 	}
 
 	// Compat headers go on before the primary ones so the primary scheme wins

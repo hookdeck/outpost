@@ -384,13 +384,11 @@ func (sm *SignatureManager) generateSignatures(content SignaturePayload, rawBody
 	}
 	keys := sm.signingKeys(time.Now())
 
-	if f, ok := sm.sigFormatter.(*SignatureFormatterImpl); ok && f.pieces != nil {
-		if algo, ok := sm.algorithm.(*HmacAlgo); ok {
-			if rawBody == nil {
-				rawBody = []byte(content.Body)
-			}
-			return f.sign(content, rawBody, algo, keys, sm.encoder)
+	if f, algo, ok := pieceSigner(sm.sigFormatter, sm.algorithm); ok {
+		if rawBody == nil {
+			rawBody = []byte(content.Body)
 		}
+		return f.sign(content, rawBody, algo, keys, sm.encoder)
 	}
 
 	formattedContent, err := sm.sigFormatter.Format(content)
@@ -402,6 +400,42 @@ func (sm *SignatureManager) generateSignatures(content SignaturePayload, rawBody
 		signatures = append(signatures, sm.algorithm.Sign(key, formattedContent, sm.encoder))
 	}
 	return signatures, nil
+}
+
+// pieceSigner reports whether content is signed piece by piece, which needs
+// the built-in formatter with a template that splits into pieces and the
+// built-in HMAC. Anything else renders the template, reading Body.
+func pieceSigner(formatter SignatureFormatter, algorithm SigningAlgorithm) (*SignatureFormatterImpl, *HmacAlgo, bool) {
+	f, ok := formatter.(*SignatureFormatterImpl)
+	if !ok || f.pieces == nil {
+		return nil, nil, false
+	}
+	algo, ok := algorithm.(*HmacAlgo)
+	if !ok {
+		return nil, nil, false
+	}
+	return f, algo, true
+}
+
+// templateSkipsBody reports whether tmpl renders without reading Body: only
+// literal text, comments and actions that read EventID, Topic and Timestamp.
+// Any other construct counts as reading it.
+func templateSkipsBody(tmpl *template.Template) bool {
+	if tmpl.Tree == nil || tmpl.Tree.Root == nil {
+		return false
+	}
+	for _, node := range tmpl.Tree.Root.Nodes {
+		switch n := node.(type) {
+		case *parse.TextNode, *parse.CommentNode:
+		case *parse.ActionNode:
+			if !pipeSkipsBody(n.Pipe) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // signingKeys returns the keys to sign with, newest secret first: the latest

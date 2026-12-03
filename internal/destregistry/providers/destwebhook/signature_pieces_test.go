@@ -3,6 +3,7 @@ package destwebhook
 import (
 	"context"
 	"io"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -313,4 +314,122 @@ func FuzzSignaturePieces(f *testing.F) {
 			}
 		}
 	})
+}
+
+func newBodyStringPublisher(t testing.TB, content string, compat *CompatSignatureConfig) *WebhookPublisher {
+	t.Helper()
+	opts := []Option{
+		WithHeaderPrefix(DefaultHeaderPrefix),
+		WithSignatureContentTemplate(content),
+		WithSignatureHeaderTemplate(DefaultSignatureHeaderTmpl),
+		WithSignatureEncoding(DefaultEncoding),
+		WithSignatureAlgorithm(DefaultAlgorithm),
+		WithSigningSecretTemplate(DefaultSigningSecretTmpl),
+	}
+	if compat != nil {
+		opts = append(opts, WithCompatSignature(compat))
+	}
+	provider, err := New(metadata.NewMetadataLoader(""), nil, opts...)
+	require.NoError(t, err)
+	now := time.Now()
+	dest := models.Destination{
+		ID: "dest", TenantID: "tenant", Type: "webhook", Topics: []string{"*"},
+		Config:      map[string]string{"url": "http://localhost:8080/webhook"},
+		Credentials: map[string]string{"secret": "current-secret"},
+		CreatedAt:   now, UpdatedAt: now,
+	}
+	pub, err := provider.CreatePublisher(context.Background(), &dest)
+	require.NoError(t, err)
+	t.Cleanup(func() { pub.Close() })
+	return pub.(*WebhookPublisher)
+}
+
+func compatWithHeaders(content string, headers map[string]string) *CompatSignatureConfig {
+	return &CompatSignatureConfig{
+		SignatureHeaderName:      "webhook-signature",
+		SignatureContentTemplate: content,
+		SignatureHeaderTemplate:  StandardSignatureHeaderTmpl,
+		SignatureEncoding:        "base64",
+		SignatureAlgorithm:       "hmac-sha256",
+		Headers:                  headers,
+	}
+}
+
+func TestWebhookPublisher_BodyStringOnlyWhenRead(t *testing.T) {
+	t.Parallel()
+
+	standardHeaders := map[string]string{
+		"webhook-id":        "{{.EventID}}",
+		"webhook-timestamp": "{{.Timestamp.Unix}}",
+	}
+	cases := []struct {
+		name    string
+		content string
+		compat  *CompatSignatureConfig
+		want    bool
+	}{
+		{"default", DefaultSignatureContentTmpl, nil, false},
+		{"standard", StandardSignatureContentTmpl, nil, false},
+		{"standard compat", DefaultSignatureContentTmpl, compatWithHeaders(StandardSignatureContentTmpl, standardHeaders), false},
+		{"rendered content", "{{.Body | trim}}", nil, true},
+		{"rendered compat content", DefaultSignatureContentTmpl, compatWithHeaders("{{len .Body}}", standardHeaders), true},
+		{"compat header reads body", DefaultSignatureContentTmpl, compatWithHeaders(StandardSignatureContentTmpl, map[string]string{"x-body": "{{.Body}}"}), true},
+		{"compat header prints payload", DefaultSignatureContentTmpl, compatWithHeaders(StandardSignatureContentTmpl, map[string]string{"x-all": "{{.}}"}), true},
+		{"compat header uses a variable", DefaultSignatureContentTmpl, compatWithHeaders(StandardSignatureContentTmpl, map[string]string{"x-v": "{{$.EventID}}"}), true},
+		{"compat header with a condition", DefaultSignatureContentTmpl, compatWithHeaders(StandardSignatureContentTmpl, map[string]string{"x-c": "{{if .EventID}}y{{end}}"}), true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, c.want, newBodyStringPublisher(t, c.content, c.compat).bodyString)
+		})
+	}
+}
+
+func TestWebhookPublisher_HeaderTemplatesStillGetTheBody(t *testing.T) {
+	t.Parallel()
+
+	wp := newBodyStringPublisher(t, DefaultSignatureContentTmpl, compatWithHeaders(StandardSignatureContentTmpl, map[string]string{
+		"x-body":   "{{.Body}}",
+		"x-length": "{{len .Body}}",
+	}))
+	data := `{"a":"b"}`
+	req, err := wp.Format(context.Background(), &models.Event{ID: "evt_1", Topic: "t", Data: []byte(data)})
+	require.NoError(t, err)
+	assert.Equal(t, data, req.Header.Get("x-body"))
+	assert.Equal(t, strconv.Itoa(len(data)), req.Header.Get("x-length"))
+}
+
+// With the default and Standard Webhooks templates, formatting a request
+// allocates nothing proportional to the body. Rendering would allocate several
+// times its size, so the bound below has a wide margin either way.
+func TestWebhookPublisher_FormatDoesNotCopyBody(t *testing.T) {
+	data := []byte(`{"k":"` + strings.Repeat("v", 4<<20) + `"}`)
+	for _, c := range []struct {
+		name   string
+		compat *CompatSignatureConfig
+	}{
+		{"default", nil},
+		{"standard compat", compatWithHeaders(StandardSignatureContentTmpl, map[string]string{
+			"webhook-id":        "{{.EventID}}",
+			"webhook-timestamp": "{{.Timestamp.Unix}}",
+		})},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			wp := newBodyStringPublisher(t, DefaultSignatureContentTmpl, c.compat)
+			event := &models.Event{ID: "evt_1", Topic: "t", Data: data}
+			const runs = 10
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			for i := 0; i < runs; i++ {
+				if _, err := wp.Format(context.Background(), event); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runtime.ReadMemStats(&after)
+			perCall := (after.TotalAlloc - before.TotalAlloc) / runs
+			assert.Less(t, perCall, uint64(len(data)/4), "bytes allocated per Format")
+		})
+	}
 }
