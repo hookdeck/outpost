@@ -305,6 +305,59 @@ func TestKafkaPublisher_TopicNotFoundIntegration(t *testing.T) {
 	assert.Equal(t, "topic_not_found", delivery.Code)
 }
 
+// TestKafkaPublisher_DataPartitionKeyTemplateIntegration tests that a
+// template reading the event data sets the message key from it.
+func TestKafkaPublisher_DataPartitionKeyTemplateIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping integration test in short mode")
+	}
+	testutil.SkipUnlessDest(t)
+	t.Cleanup(testinfra.Start(t))
+	brokerAddr := testinfra.EnsureKafka(t)
+	topic := "test-topic-" + idgen.String()
+	ensureKafkaTopic(t, brokerAddr, topic)
+
+	provider, err := destkafka.New(testutil.Registry.MetadataLoader(), nil)
+	require.NoError(t, err)
+	destination := testutil.DestinationFactory.Any(
+		testutil.DestinationFactory.WithType("kafka"),
+		testutil.DestinationFactory.WithConfig(map[string]string{
+			"brokers":                brokerAddr,
+			"topic":                  topic,
+			"sasl_mechanism":         "plain",
+			"partition_key_template": "data.customer.id",
+		}),
+		testutil.DestinationFactory.WithCredentials(map[string]string{
+			"username": "admin",
+			"password": "admin-secret",
+		}),
+	)
+	publisher, err := provider.CreatePublisher(context.Background(), &destination)
+	require.NoError(t, err)
+	defer publisher.Close()
+
+	consumer, err := NewKafkaConsumer(brokerAddr, topic)
+	require.NoError(t, err)
+	defer consumer.Close()
+
+	event := testutil.EventFactory.Any(
+		testutil.EventFactory.WithDataMap(map[string]interface{}{
+			"customer": map[string]interface{}{"id": "cust-42"},
+		}),
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err = publisher.Publish(ctx, &event)
+	require.NoError(t, err)
+
+	select {
+	case msg := <-consumer.Consume():
+		assert.Equal(t, "cust-42", string(msg.Raw.(*kgo.Record).Key))
+	case <-ctx.Done():
+		t.Fatal("no message consumed")
+	}
+}
+
 // Helper to ensure a Kafka topic exists
 func ensureKafkaTopic(t *testing.T, brokerAddr, topic string) {
 	t.Helper()
