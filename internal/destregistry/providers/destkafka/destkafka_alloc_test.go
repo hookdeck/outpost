@@ -15,7 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// allocPayload is about 900 KB of nested JSON, under the 1 MB record limit of Kafka producers.
+// allocPayload is about 900 KB of nested JSON, under the 1 MB record limit of
+// Kafka producers, with customer.id at the end.
 func allocPayload() json.RawMessage {
 	var sb strings.Builder
 	sb.WriteString(`{"items":[`)
@@ -105,4 +106,14 @@ func TestPublish_MetadataTemplateDoesNotParseData(t *testing.T) {
 	limit := int64(3 * size)
 	t.Logf("%d bytes/op for a %d byte payload (%.2fx), limit %d", got, size, float64(got)/float64(size), limit)
 	assert.Less(t, got, limit, "Publish parses the event data for a template that does not read it")
+}
+
+func TestPublish_DataTemplateDoesNotParseWholeData(t *testing.T) {
+	if raceEnabled {
+		t.Skip("race detector changes allocations")
+	}
+	got, size := publishAllocs(t, `data.customer.id`)
+	limit := int64(3 * size)
+	t.Logf("%d bytes/op for a %d byte payload (%.2fx), limit %d", got, size, float64(got)/float64(size), limit)
+	assert.Less(t, got, limit, "Publish parses the whole event data to read one field")
 }

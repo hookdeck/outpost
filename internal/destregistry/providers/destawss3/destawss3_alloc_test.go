@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// allocPayload is about 1 MB of nested JSON.
+// allocPayload is about 1 MB of nested JSON, with customer.id at the end.
 func allocPayload() json.RawMessage {
 	var sb strings.Builder
 	sb.WriteString(`{"items":[`)
@@ -65,4 +65,14 @@ func TestFormat_DefaultKeyDoesNotParseData(t *testing.T) {
 	limit := int64(size / 8)
 	t.Logf("%d bytes/op for a %d byte payload (%.2fx), limit %d", got, size, float64(got)/float64(size), limit)
 	assert.Less(t, got, limit, "Format parses the event data for a key that does not read it")
+}
+
+func TestFormat_DataKeyDoesNotParseWholeData(t *testing.T) {
+	if raceEnabled {
+		t.Skip("race detector changes allocations")
+	}
+	got, size := formatAllocs(t, `join('/', [data.customer.id, metadata."event-id"])`)
+	limit := int64(size / 8)
+	t.Logf("%d bytes/op for a %d byte payload (%.2fx), limit %d", got, size, float64(got)/float64(size), limit)
+	assert.Less(t, got, limit, "Format parses the whole event data to read one field")
 }
