@@ -311,6 +311,9 @@ func TestCompile_ReadsData(t *testing.T) {
 		{`data.items[0].id`, "data", true},
 		{`to_string(data.a)`, "data", true},
 		{`metadata.topic || data.a`, "data", true},
+		{`data[0]`, "data", false},
+		{`data[0].x`, "data", false},
+		{`data.a || data[0]`, "data", true},
 		{`join('/', [metadata.topic, to_string(data.a)])`, "data", true},
 		{`join('/', [metadata.topic, metadata.a || time.unix])`, "data", false},
 

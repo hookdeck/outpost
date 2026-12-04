@@ -245,16 +245,14 @@ func (p *AWSKinesisPublisher) Format(ctx context.Context, event *models.Event) (
 	}
 
 	// Parse the data for partition key JMESPath evaluation only when the
-	// template reads it.
-	// Guarded by TestFormat_NoTemplateDoesNotParseData and
-	// TestFormat_MetadataTemplateDoesNotParseData.
+	// template reads it, and only the values it reads.
+	// Guarded by TestFormat_NoTemplateDoesNotParseData,
+	// TestFormat_MetadataTemplateDoesNotParseData and
+	// TestFormat_DataTemplateDoesNotParseWholeData.
 	if p.partitionKeyTemplate.ReadsData() {
-		dataMap, err := event.ParsedData()
+		dataMap, err := p.partitionKeyTemplate.ParseData(event.Data)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse event data: %w", err)
-		}
-		if dataMap == nil {
-			dataMap = make(map[string]interface{})
 		}
 		if p.metadataInPayload {
 			payload["data"] = dataMap

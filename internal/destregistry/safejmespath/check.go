@@ -35,45 +35,26 @@ var ErrNotAccepted = errors.New("template is outside the accepted forms")
 // bounded by that many copies of the input plus what the template's literals
 // add, and evaluation time is linear in the input.
 func Check(expression string) error {
-	_, err := check(expression, "")
+	_, err := check(expression)
 	return err
 }
 
-// Template is a compiled template and whether it reads the event data.
-type Template struct {
-	*jmespath.JMESPath
-	ReadsData bool
-}
-
-// Compile is Check followed by jmespath.Compile. dataKey is the field of the
-// input that holds the event data, or "" when the input is the data itself.
-func Compile(expression, dataKey string) (*Template, error) {
-	readsData, err := check(expression, dataKey)
-	if err != nil {
-		return nil, err
-	}
-	compiled, err := jmespath.Compile(expression)
-	if err != nil {
-		return nil, err
-	}
-	return &Template{JMESPath: compiled, ReadsData: readsData}, nil
-}
-
-func check(expression, dataKey string) (readsData bool, err error) {
+// check is Check that also returns the paths the template reads.
+func check(expression string) (c *checker, err error) {
 	defer func() {
 		if recover() != nil {
-			readsData, err = false, ErrNotAccepted
+			c, err = nil, ErrNotAccepted
 		}
 	}()
 	root, err := jmespath.NewParser().Parse(expression)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	c := checker{dataKey: dataKey}
+	c = &checker{}
 	if !c.scalar(astNode{reflect.ValueOf(root)}) || c.refs > MaxReferences {
-		return false, ErrNotAccepted
+		return nil, ErrNotAccepted
 	}
-	return c.readsData, nil
+	return c, nil
 }
 
 // Node type numbers of go-jmespath v0.4.0, which keeps them unexported. A test
@@ -131,9 +112,8 @@ func (n astNode) stringValue() (string, bool) {
 }
 
 type checker struct {
-	refs      int
-	dataKey   string
-	readsData bool
+	refs  int
+	paths [][]pathStep
 }
 
 // with returns the children of n when n has the given kind and child count.
@@ -149,9 +129,9 @@ func (c *checker) scalar(n astNode) bool {
 	switch n.kind() {
 	case kindField, kindSubexpression, kindIndexExpression:
 		c.refs++
-		ok := path(n)
-		if ok && (c.dataKey == "" || firstField(n) == c.dataKey) {
-			c.readsData = true
+		steps, ok := path(n)
+		if ok {
+			c.paths = append(c.paths, steps)
 		}
 		return ok
 	case kindLiteral:
@@ -219,46 +199,60 @@ func (c *checker) function(n astNode) bool {
 	return false
 }
 
-// path accepts field, path.field and path[integer] (also path.field[integer]).
-func path(n astNode) bool {
+// pathStep is one step of a path: a field name or an array index.
+type pathStep struct {
+	field   string
+	index   int
+	isIndex bool
+}
+
+// path accepts field, path.field and path[integer] (also path.field[integer])
+// and returns its steps in the order they apply.
+func path(n astNode) ([]pathStep, bool) {
 	switch n.kind() {
 	case kindField:
-		_, ok := n.stringValue()
-		return ok && len(n.children()) == 0
+		name, ok := n.stringValue()
+		if !ok || len(n.children()) != 0 {
+			return nil, false
+		}
+		return []pathStep{{field: name}}, true
 	case kindSubexpression:
 		kids, ok := with(n, kindSubexpression, 2)
-		return ok && path(kids[0]) && step(kids[1])
+		if !ok {
+			return nil, false
+		}
+		left, ok := path(kids[0])
+		if !ok {
+			return nil, false
+		}
+		right, ok := step(kids[1])
+		return append(left, right...), ok
 	case kindIndexExpression:
 		return indexed(n, path)
 	}
-	return false
+	return nil, false
 }
 
 // step is the right side of a dot: a field with optional [integer] steps.
-func step(n astNode) bool {
+func step(n astNode) ([]pathStep, bool) {
 	switch n.kind() {
 	case kindField:
 		return path(n)
 	case kindIndexExpression:
 		return indexed(n, step)
 	}
-	return false
+	return nil, false
 }
 
-func indexed(n astNode, base func(astNode) bool) bool {
+func indexed(n astNode, base func(astNode) ([]pathStep, bool)) ([]pathStep, bool) {
 	kids, ok := with(n, kindIndexExpression, 2)
-	if !ok || !base(kids[0]) || kids[1].kind() != kindIndex || len(kids[1].children()) != 0 {
-		return false
+	if !ok || kids[1].kind() != kindIndex || len(kids[1].children()) != 0 {
+		return nil, false
 	}
 	v := kids[1].value()
-	return v.IsValid() && v.Kind() == reflect.Int
-}
-
-// firstField is the field a path starts at.
-func firstField(n astNode) string {
-	for n.kind() != kindField {
-		n = n.children()[0]
+	if !v.IsValid() || v.Kind() != reflect.Int {
+		return nil, false
 	}
-	name, _ := n.stringValue()
-	return name
+	steps, ok := base(kids[0])
+	return append(steps, pathStep{index: int(v.Int()), isIndex: true}), ok
 }

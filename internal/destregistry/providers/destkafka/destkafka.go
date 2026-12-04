@@ -398,17 +398,15 @@ func (p *KafkaPublisher) Publish(ctx context.Context, event *models.Event) (*des
 	}
 
 	// Build parsed payload for partition key JMESPath evaluation. The data is
-	// parsed only when the template reads it.
-	// Guarded by TestPublish_NoTemplateDoesNotParseData and
-	// TestPublish_MetadataTemplateDoesNotParseData.
+	// parsed only when the template reads it, and only the values it reads.
+	// Guarded by TestPublish_NoTemplateDoesNotParseData,
+	// TestPublish_MetadataTemplateDoesNotParseData and
+	// TestPublish_DataTemplateDoesNotParseWholeData.
 	payload := map[string]interface{}{"metadata": metadataMap}
 	if p.partitionKeyTemplate.ReadsData() {
-		dataMap, err := event.ParsedData()
+		dataMap, err := p.partitionKeyTemplate.ParseData(event.Data)
 		if err != nil {
 			return destregistry.NewFormatError("kafka", "", err)
-		}
-		if dataMap == nil {
-			dataMap = make(map[string]interface{})
 		}
 		payload["data"] = dataMap
 	}

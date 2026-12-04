@@ -65,6 +65,12 @@ func (t *Template) ReadsData() bool {
 	return t != nil && t.compiled != nil && t.compiled.ReadsData
 }
 
+// ParseData decodes the event data for Evaluate, only as far as the template
+// reads it. Call it only when ReadsData is true.
+func (t *Template) ParseData(data []byte) (map[string]interface{}, error) {
+	return t.compiled.ParseData(data)
+}
+
 // Evaluate extracts a partition key from payload.
 // If there is no template or evaluation returns nil/empty, fallbackKey is returned.
 func (t *Template) Evaluate(payload map[string]interface{}, fallbackKey string) (string, error) {

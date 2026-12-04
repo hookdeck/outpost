@@ -230,15 +230,14 @@ func (p *AWSS3Publisher) makeKey(event *models.Event, metadata map[string]string
 		"time":     parseTimeFields(event.Time),
 	}
 
-	// The data is parsed only when the template reads it.
-	// Guarded by TestFormat_DefaultKeyDoesNotParseData.
+	// The data is parsed only when the template reads it, and only the values
+	// it reads.
+	// Guarded by TestFormat_DefaultKeyDoesNotParseData and
+	// TestFormat_DataKeyDoesNotParseWholeData.
 	if p.keyTemplate.ReadsData {
-		dataMap, err := event.ParsedData()
+		dataMap, err := p.keyTemplate.ParseData(event.Data)
 		if err != nil {
 			return "", fmt.Errorf("failed to parse event data: %w", err)
-		}
-		if dataMap == nil {
-			dataMap = make(map[string]interface{})
 		}
 		templateData["data"] = dataMap
 	}

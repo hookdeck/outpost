@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -408,6 +409,7 @@ func TestCheck_AcceptedTemplatesAreBounded(t *testing.T) {
 		compiled, err := Compile(expression, "data")
 		require.NoError(t, err, expression)
 		lits := literalBytes(x)
+		requireFallbackOnlyWhenDesigned(t, x, expression)
 
 		for _, shape := range shapes {
 			input := adversarialInput(shape, 3000)
@@ -419,6 +421,7 @@ func TestCheck_AcceptedTemplatesAreBounded(t *testing.T) {
 				continue
 			}
 			evaluated++
+			requireSparseMatches(t, expression, input, result)
 			// A template that does not read the data gives the same result
 			// without it.
 			if !compiled.ReadsData {
@@ -452,6 +455,62 @@ func TestCheck_AcceptedTemplatesAreBounded(t *testing.T) {
 	t.Logf("evaluated %d (%d ended in an ordinary error), allocation compared %d times; worst size/limit %.2f, worst 8KB/2KB allocation ratio %.2f",
 		evaluated, errored, checkedAlloc, worstSize, worstAlloc)
 	require.Greater(t, evaluated, 3000)
+}
+
+// requireSparseMatches checks that evaluating over only the data the template
+// reads gives the same result as over the fully decoded input: a form that
+// reads data without recording its path shows up as a difference.
+func requireSparseMatches(t *testing.T, expression string, input, want interface{}) {
+	t.Helper()
+	in, ok := input.(map[string]interface{})
+	if !ok {
+		return
+	}
+	data, err := json.Marshal(in["data"])
+	require.NoError(t, err)
+	tmpl, err := newTestTemplate(expression, "data")
+	require.NoError(t, err, expression)
+	fields := map[string]interface{}{}
+	for k, v := range in {
+		if k != "data" {
+			fields[k] = v
+		}
+	}
+	got, err := tmpl.Search(fields, data)
+	require.NoError(t, err, expression)
+	require.True(t, reflect.DeepEqual(want, got), "%s: full decode %#v, sparse %#v", expression, want, got)
+}
+
+// leaves returns the paths of a generated template.
+func leaves(x *g) []string {
+	if x.op == "path" {
+		return []string{x.s}
+	}
+	var out []string
+	for _, k := range x.kids {
+		out = append(out, leaves(k)...)
+	}
+	return out
+}
+
+// requireFallbackOnlyWhenDesigned checks that Compile decodes the whole data
+// only for a template that is the data itself (with the data under a key) or
+// reads a negative index: a new accepted form that silently falls back to a
+// full decode fails here.
+func requireFallbackOnlyWhenDesigned(t *testing.T, x *g, expression string) {
+	t.Helper()
+	whole := map[string]bool{"data": false, "": false}
+	for _, p := range leaves(x) {
+		negative := strings.Contains(p, "[-")
+		isData := p == "data" || strings.HasPrefix(p, "data.") || strings.HasPrefix(p, "data[")
+		whole[""] = whole[""] || negative
+		whole["data"] = whole["data"] || p == "data" || (isData && negative)
+	}
+	for key, want := range whole {
+		tmpl, err := Compile(expression, key)
+		require.NoError(t, err, expression)
+		require.Equal(t, want, tmpl.paths.terminal, "%s (%q): decodes the whole data = %v", expression, key, tmpl.paths.terminal)
+	}
 }
 
 // allocated is the fewest bytes allocated by an evaluation over a few runs.
