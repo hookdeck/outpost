@@ -20,6 +20,9 @@ type signatureScheme struct {
 	algorithm          SigningAlgorithm
 	secretEncoding     string
 	secretPrefix       string
+	// rendersBody is set when the content template is rendered rather than
+	// signed piece by piece, so the payload needs Body as a string.
+	rendersBody bool
 }
 
 type signatureSchemeConfig struct {
@@ -67,6 +70,8 @@ func newSignatureScheme(cfg signatureSchemeConfig) (*signatureScheme, error) {
 	if err := dryRunFormatters(s.signatureFormatter, s.headerFormatter, cfg.ContentTemplate, cfg.HeaderTemplate); err != nil {
 		return nil, err
 	}
+	_, _, pieces := pieceSigner(s.signatureFormatter, s.algorithm)
+	s.rendersBody = !pieces
 	return s, nil
 }
 
@@ -118,8 +123,9 @@ func (s *signatureScheme) newManager(keys []WebhookSecret) *SignatureManager {
 }
 
 type headerTemplate struct {
-	name string
-	tmpl *template.Template
+	name      string
+	tmpl      *template.Template
+	readsBody bool
 }
 
 // headerSet is everything one signature scheme puts on a request: templated
@@ -147,7 +153,7 @@ func parseHeaderTemplates(headers map[string]string, label string) ([]headerTemp
 		if err != nil {
 			return nil, fmt.Errorf("invalid %s header template for %q: %w", label, name, err)
 		}
-		h := headerTemplate{name: name, tmpl: tmpl}
+		h := headerTemplate{name: name, tmpl: tmpl, readsBody: !templateSkipsBody(tmpl)}
 		if _, err := h.render(SignaturePayload{
 			EventID:   "evt_validation",
 			Topic:     "validation.topic",
@@ -179,6 +185,16 @@ func (h headerTemplate) render(payload SignaturePayload) (string, error) {
 	return buf.String(), nil
 }
 
+// readsBody reports whether any of the set's header templates reads Body.
+func (h *headerSet) readsBody() bool {
+	for _, header := range h.headers {
+		if header.readsBody {
+			return true
+		}
+	}
+	return false
+}
+
 // apply writes the set's headers onto req. Later sets overwrite earlier ones
 // on a name conflict, so callers order them by precedence.
 // names lists the header names the set writes, signature header included.
@@ -193,7 +209,7 @@ func (h *headerSet) names() []string {
 	return names
 }
 
-func (h *headerSet) apply(req *http.Request, sm *SignatureManager, payload SignaturePayload) error {
+func (h *headerSet) apply(req *http.Request, sm *SignatureManager, payload SignaturePayload, rawBody []byte) error {
 	for _, header := range h.headers {
 		value, err := header.render(payload)
 		if err != nil {
@@ -204,7 +220,7 @@ func (h *headerSet) apply(req *http.Request, sm *SignatureManager, payload Signa
 	if h.signatureName == "" || sm == nil {
 		return nil
 	}
-	value, err := sm.GenerateSignatureHeader(payload)
+	value, err := sm.generateSignatureHeader(payload, rawBody)
 	if err != nil {
 		return err
 	}
