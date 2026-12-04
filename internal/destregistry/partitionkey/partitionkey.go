@@ -6,12 +6,11 @@ import (
 
 	"github.com/hookdeck/outpost/internal/destregistry"
 	"github.com/hookdeck/outpost/internal/destregistry/safejmespath"
-	"github.com/jmespath/go-jmespath"
 )
 
 // Template is a partition key template, compiled once.
 type Template struct {
-	compiled *jmespath.JMESPath
+	compiled *safejmespath.Template
 }
 
 // Validate checks a template on create and update: it must parse and be one
@@ -31,10 +30,20 @@ func Validate(template string) error {
 // template that parses but is not an accepted form is an error and is never
 // evaluated.
 func New(template string) (*Template, error) {
+	return newTemplate(template, "data")
+}
+
+// NewDataOnly is New for a template whose input is the event data itself, so
+// its paths start at the data's top-level fields.
+func NewDataOnly(template string) (*Template, error) {
+	return newTemplate(template, "")
+}
+
+func newTemplate(template, dataKey string) (*Template, error) {
 	if template == "" {
 		return &Template{}, nil
 	}
-	compiled, err := safejmespath.Compile(template)
+	compiled, err := safejmespath.Compile(template, dataKey)
 	if errors.Is(err, safejmespath.ErrNotAccepted) {
 		return nil, patternError()
 	}
@@ -48,6 +57,12 @@ func patternError() error {
 	return destregistry.NewErrDestinationValidation([]destregistry.ValidationErrorDetail{
 		{Field: "config.partition_key_template", Type: "pattern"},
 	})
+}
+
+// ReadsData reports whether the template reads the event data, so callers can
+// skip parsing it when it does not.
+func (t *Template) ReadsData() bool {
+	return t != nil && t.compiled != nil && t.compiled.ReadsData
 }
 
 // Evaluate extracts a partition key from payload.

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jmespath/go-jmespath"
 	"github.com/stretchr/testify/require"
 )
 
@@ -406,7 +405,7 @@ func TestCheck_AcceptedTemplatesAreBounded(t *testing.T) {
 		if rec.refs > MaxReferences {
 			continue
 		}
-		compiled, err := Compile(expression)
+		compiled, err := Compile(expression, "data")
 		require.NoError(t, err, expression)
 		lits := literalBytes(x)
 
@@ -420,6 +419,14 @@ func TestCheck_AcceptedTemplatesAreBounded(t *testing.T) {
 				continue
 			}
 			evaluated++
+			// A template that does not read the data gives the same result
+			// without it.
+			if !compiled.ReadsData {
+				without := map[string]interface{}{"metadata": input["metadata"], "time": input["time"]}
+				got, err := compiled.Search(without)
+				require.NoError(t, err, expression)
+				require.Equal(t, result, got, "%s on %s", expression, shape)
+			}
 			// Each reference is at most the input; to_string re-escapes quotes
 			// and backslashes, at most doubling a byte of JSON.
 			limit := 2*(rec.refs*jsonLen(t, input)+lits) + 64
@@ -448,7 +455,7 @@ func TestCheck_AcceptedTemplatesAreBounded(t *testing.T) {
 }
 
 // allocated is the fewest bytes allocated by an evaluation over a few runs.
-func allocated(c *jmespath.JMESPath, input interface{}) uint64 {
+func allocated(c *Template, input interface{}) uint64 {
 	best := ^uint64(0)
 	for i := 0; i < 3; i++ {
 		var before, after runtime.MemStats
