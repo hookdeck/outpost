@@ -501,6 +501,7 @@ func (b *ServiceBuilder) BuildLogWorker(baseRouter *gin.Engine) error {
 	}, logmq.BatchProcessorConfig{
 		ItemCountThreshold: batcherCfg.ItemCountThreshold,
 		DelayThreshold:     batcherCfg.DelayThreshold,
+		MaxBytes:           int64(b.cfg.LogBatchMaxBytes),
 	})
 	if err != nil {
 		b.logger.Error("failed to create batcher", zap.Error(err))
