@@ -30,33 +30,9 @@ func TenantSubscriptionUpdatedEvent(data TenantSubscriptionUpdatedData) Event {
 	}
 }
 
-// AlertDestination is the destination projection included in alert payloads.
-type AlertDestination struct {
-	ID         string        `json:"id"`
-	TenantID   string        `json:"tenant_id"`
-	Type       string        `json:"type"`
-	Topics     models.Topics `json:"topics"`
-	Config     models.Config `json:"config"`
-	CreatedAt  time.Time     `json:"created_at"`
-	DisabledAt *time.Time    `json:"disabled_at"`
-}
-
-// NewAlertDestination projects a models.Destination into the payload shape.
-func NewAlertDestination(d *models.Destination) *AlertDestination {
-	return &AlertDestination{
-		ID:         d.ID,
-		TenantID:   d.TenantID,
-		Type:       d.Type,
-		Topics:     d.Topics,
-		Config:     d.Config,
-		CreatedAt:  d.CreatedAt,
-		DisabledAt: d.DisabledAt,
-	}
-}
-
 // attemptLogFields is the delivery-audit log context shared by the
 // per-attempt event constructors.
-func attemptLogFields(dest *AlertDestination, event *models.Event, attempt *models.Attempt) []zap.Field {
+func attemptLogFields(dest *models.DestinationInfo, event *models.Event, attempt *models.Attempt) []zap.Field {
 	return []zap.Field{
 		zap.String("attempt_id", attempt.ID),
 		zap.String("event_id", event.ID),
@@ -74,33 +50,33 @@ type ConsecutiveFailures struct {
 
 // DestinationDisabledData is the data payload for alert.destination.disabled events.
 type DestinationDisabledData struct {
-	TenantID    string            `json:"tenant_id"`
-	Destination *AlertDestination `json:"destination"`
-	DisabledAt  time.Time         `json:"disabled_at"`
-	Reason      string            `json:"reason"`
-	Event       *models.Event     `json:"event"`
-	Attempt     *models.Attempt   `json:"attempt"`
+	TenantID    string                  `json:"tenant_id"`
+	Destination *models.DestinationInfo `json:"destination"`
+	DisabledAt  time.Time               `json:"disabled_at"`
+	Reason      string                  `json:"reason"`
+	Event       *models.Event           `json:"event"`
+	Attempt     *models.Attempt         `json:"attempt"`
 }
 
 // ConsecutiveFailureData is the data payload for alert.destination.consecutive_failure events.
 type ConsecutiveFailureData struct {
-	TenantID            string              `json:"tenant_id"`
-	Event               *models.Event       `json:"event"`
-	Attempt             *models.Attempt     `json:"attempt"`
-	Destination         *AlertDestination   `json:"destination"`
-	ConsecutiveFailures ConsecutiveFailures `json:"consecutive_failures"`
+	TenantID            string                  `json:"tenant_id"`
+	Event               *models.Event           `json:"event"`
+	Attempt             *models.Attempt         `json:"attempt"`
+	Destination         *models.DestinationInfo `json:"destination"`
+	ConsecutiveFailures ConsecutiveFailures     `json:"consecutive_failures"`
 }
 
 // ExhaustedRetriesData is the data payload for alert.attempt.exhausted_retries events.
 type ExhaustedRetriesData struct {
-	TenantID    string            `json:"tenant_id"`
-	Event       *models.Event     `json:"event"`
-	Attempt     *models.Attempt   `json:"attempt"`
-	Destination *AlertDestination `json:"destination"`
+	TenantID    string                  `json:"tenant_id"`
+	Event       *models.Event           `json:"event"`
+	Attempt     *models.Attempt         `json:"attempt"`
+	Destination *models.DestinationInfo `json:"destination"`
 }
 
 // ConsecutiveFailureEvent builds the alert.destination.consecutive_failure event.
-func ConsecutiveFailureEvent(dest *AlertDestination, event *models.Event, attempt *models.Attempt, current, max, threshold int) Event {
+func ConsecutiveFailureEvent(dest *models.DestinationInfo, event *models.Event, attempt *models.Attempt, current, max, threshold int) Event {
 	return Event{
 		Topic:     TopicAlertConsecutiveFailure,
 		TenantID:  dest.TenantID,
@@ -120,7 +96,7 @@ func ConsecutiveFailureEvent(dest *AlertDestination, event *models.Event, attemp
 }
 
 // DestinationDisabledEvent builds the alert.destination.disabled event.
-func DestinationDisabledEvent(dest *AlertDestination, event *models.Event, attempt *models.Attempt, disabledAt time.Time) Event {
+func DestinationDisabledEvent(dest *models.DestinationInfo, event *models.Event, attempt *models.Attempt, disabledAt time.Time) Event {
 	return Event{
 		Topic:     TopicAlertDestinationDisabled,
 		TenantID:  dest.TenantID,
@@ -137,7 +113,7 @@ func DestinationDisabledEvent(dest *AlertDestination, event *models.Event, attem
 }
 
 // ExhaustedRetriesEvent builds the alert.attempt.exhausted_retries event.
-func ExhaustedRetriesEvent(dest *AlertDestination, event *models.Event, attempt *models.Attempt) Event {
+func ExhaustedRetriesEvent(dest *models.DestinationInfo, event *models.Event, attempt *models.Attempt) Event {
 	return Event{
 		Topic:     TopicAlertExhaustedRetries,
 		TenantID:  dest.TenantID,
@@ -155,14 +131,14 @@ func ExhaustedRetriesEvent(dest *AlertDestination, event *models.Event, attempt 
 // events. The two topics share one shape — the split exists for subscription
 // filtering, and Attempt.Status carries the outcome.
 type AttemptData struct {
-	TenantID    string            `json:"tenant_id"`
-	Event       *models.Event     `json:"event"`
-	Attempt     *models.Attempt   `json:"attempt"`
-	Destination *AlertDestination `json:"destination"`
+	TenantID    string                  `json:"tenant_id"`
+	Event       *models.Event           `json:"event"`
+	Attempt     *models.Attempt         `json:"attempt"`
+	Destination *models.DestinationInfo `json:"destination"`
 }
 
 // AttemptSuccessEvent builds the attempt.success event.
-func AttemptSuccessEvent(dest *AlertDestination, event *models.Event, attempt *models.Attempt) Event {
+func AttemptSuccessEvent(dest *models.DestinationInfo, event *models.Event, attempt *models.Attempt) Event {
 	return Event{
 		Topic:     TopicAttemptSuccess,
 		TenantID:  dest.TenantID,
@@ -177,7 +153,7 @@ func AttemptSuccessEvent(dest *AlertDestination, event *models.Event, attempt *m
 }
 
 // AttemptFailedEvent builds the attempt.failed event.
-func AttemptFailedEvent(dest *AlertDestination, event *models.Event, attempt *models.Attempt) Event {
+func AttemptFailedEvent(dest *models.DestinationInfo, event *models.Event, attempt *models.Attempt) Event {
 	return Event{
 		Topic:     TopicAttemptFailed,
 		TenantID:  dest.TenantID,
