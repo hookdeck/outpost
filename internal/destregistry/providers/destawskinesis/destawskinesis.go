@@ -94,7 +94,7 @@ func (p *AWSKinesisProvider) CreatePublisher(ctx context.Context, destination *m
 		return nil, err
 	}
 
-	partitionKeyTemplate, err := partitionkey.New(config.PartitionKeyTemplate)
+	partitionKeyTemplate, err := newPartitionKeyTemplate(config.PartitionKeyTemplate, p.metadataInPayload)
 	if err != nil {
 		return nil, err
 	}
@@ -188,6 +188,15 @@ func (p *AWSKinesisProvider) Preprocess(newDestination *models.Destination, orig
 	return nil
 }
 
+// newPartitionKeyTemplate compiles the template against what the record holds:
+// metadata and data side by side, or the data alone.
+func newPartitionKeyTemplate(template string, metadataInPayload bool) (*partitionkey.Template, error) {
+	if metadataInPayload {
+		return partitionkey.New(template)
+	}
+	return partitionkey.NewDataOnly(template)
+}
+
 // Publisher implementation
 type AWSKinesisPublisher struct {
 	*destregistry.BasePublisher
@@ -229,7 +238,17 @@ func (p *AWSKinesisPublisher) Format(ctx context.Context, event *models.Event) (
 			return nil, fmt.Errorf("failed to marshal payload: %w", err)
 		}
 
-		// Build parsed payload for partition key JMESPath evaluation
+		payload = map[string]interface{}{"metadata": metadataMap}
+	} else {
+		// Use raw bytes directly to preserve key order
+		data = []byte(event.Data)
+	}
+
+	// Parse the data for partition key JMESPath evaluation only when the
+	// template reads it.
+	// Guarded by TestFormat_NoTemplateDoesNotParseData and
+	// TestFormat_MetadataTemplateDoesNotParseData.
+	if p.partitionKeyTemplate.ReadsData() {
 		dataMap, err := event.ParsedData()
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse event data: %w", err)
@@ -237,21 +256,10 @@ func (p *AWSKinesisPublisher) Format(ctx context.Context, event *models.Event) (
 		if dataMap == nil {
 			dataMap = make(map[string]interface{})
 		}
-		payload = map[string]interface{}{
-			"metadata": metadataMap,
-			"data":     dataMap,
-		}
-	} else {
-		// Use raw bytes directly to preserve key order
-		data = []byte(event.Data)
-
-		// Still need parsed data for partition key JMESPath evaluation
-		payload, err = event.ParsedData()
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse event data: %w", err)
-		}
-		if payload == nil {
-			payload = make(map[string]interface{})
+		if p.metadataInPayload {
+			payload["data"] = dataMap
+		} else {
+			payload = dataMap
 		}
 	}
 
@@ -331,7 +339,7 @@ func formatAWSError(err error) string {
 
 // NewAWSKinesisPublisher creates a new publisher for testing purposes
 func NewAWSKinesisPublisher(client *kinesis.Client, streamName, partitionKeyTemplate string, metadataInPayload bool) *AWSKinesisPublisher {
-	template, err := partitionkey.New(partitionKeyTemplate)
+	template, err := newPartitionKeyTemplate(partitionKeyTemplate, metadataInPayload)
 	if err != nil {
 		panic(fmt.Sprintf("invalid partition key template: %v", err))
 	}
