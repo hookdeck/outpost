@@ -26,6 +26,39 @@ func (e *Event) FromMessage(msg *mqs.Message) error {
 	return json.Unmarshal(msg.Body, e)
 }
 
+// dataRef decodes a JSON value into *Data by keeping the sub-slice of the input
+// that json.Unmarshal passes, instead of copying it like json.RawMessage does.
+// The capacity is capped so an append can't write into the surrounding message.
+type dataRef struct{ dst *Data }
+
+func (r dataRef) UnmarshalJSON(b []byte) error {
+	*r.dst = b[:len(b):len(b)]
+	return nil
+}
+
+// eventDecoder decodes an Event with Data kept as a sub-slice of the input:
+// its shallower Data field shadows Event.Data.
+type eventDecoder struct {
+	*Event
+	Data dataRef `json:"data"`
+}
+
+// eventRef decodes into a *Event like json does (null clears it, a missing
+// field leaves it alone) with Data kept as a sub-slice of the input.
+type eventRef struct{ dst **Event }
+
+func (r eventRef) UnmarshalJSON(b []byte) error {
+	if string(b) == "null" {
+		*r.dst = nil
+		return nil
+	}
+	if *r.dst == nil {
+		*r.dst = &Event{}
+	}
+	e := *r.dst
+	return json.Unmarshal(b, &eventDecoder{Event: e, Data: dataRef{&e.Data}})
+}
+
 func (e *Event) ToMessage() (*mqs.Message, error) {
 	data, err := json.Marshal(e)
 	if err != nil {
@@ -49,8 +82,12 @@ type DeliveryTask struct {
 
 var _ mqs.IncomingMessage = &DeliveryTask{}
 
+// FromMessage decodes the task. Event.Data aliases msg.Body.
 func (t *DeliveryTask) FromMessage(msg *mqs.Message) error {
-	return json.Unmarshal(msg.Body, t)
+	return json.Unmarshal(msg.Body, &struct {
+		*DeliveryTask
+		Event eventDecoder `json:"event"`
+	}{t, eventDecoder{&t.Event, dataRef{&t.Event.Data}}})
 }
 
 func (t *DeliveryTask) ToMessage() (*mqs.Message, error) {
@@ -119,8 +156,12 @@ type LogEntry struct {
 
 var _ mqs.IncomingMessage = &LogEntry{}
 
+// FromMessage decodes the entry. Event.Data aliases msg.Body.
 func (e *LogEntry) FromMessage(msg *mqs.Message) error {
-	return json.Unmarshal(msg.Body, e)
+	return json.Unmarshal(msg.Body, &struct {
+		*LogEntry
+		Event eventRef `json:"event"`
+	}{e, eventRef{&e.Event}})
 }
 
 func (e *LogEntry) ToMessage() (*mqs.Message, error) {
