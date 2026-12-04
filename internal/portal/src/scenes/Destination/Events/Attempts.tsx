@@ -25,6 +25,7 @@ import {
 } from "react-router-dom";
 import CONFIGS from "../../../config";
 import AttemptDetails from "./AttemptDetails";
+import EventIdSearch from "./EventIdSearch";
 
 interface AttemptsProps {
   destination: any;
@@ -37,7 +38,8 @@ const Attempts: React.FC<AttemptsProps> = ({
 }) => {
   const [timeRange, setTimeRange] = useState("24h");
   const { attempt_id: attemptId } = useParams<{ attempt_id: string }>();
-  const { status, topics, pagination, urlSearchParams } = useAttemptFilter();
+  const { status, topics, eventId, pagination, urlSearchParams } =
+    useAttemptFilter();
 
   const queryUrl = useMemo(() => {
     const searchParams = new URLSearchParams(urlSearchParams);
@@ -82,6 +84,17 @@ const Attempts: React.FC<AttemptsProps> = ({
 
   const topicsList = CONFIGS.TOPICS.split(",");
 
+  // The drawer shows the attempt ID and leaves no room for both ID columns.
+  const isDetailsOpen = Boolean(attemptId);
+
+  const table_columns = [
+    { header: "Delivered At", width: 160 },
+    { header: "Status", width: 160 },
+    { header: "Topic", width: isDetailsOpen ? undefined : 160 },
+    { header: "Event ID" },
+    isDetailsOpen ? null : { header: "Attempt ID" },
+  ].filter((column) => column !== null);
+
   const table_rows = attemptsList?.models
     ? attemptsList.models.map((attempt) => {
         const event = attempt.event ? (attempt.event as EventSummary) : null;
@@ -117,8 +130,15 @@ const Attempts: React.FC<AttemptsProps> = ({
               />
             </span>,
             <span className="mono-s">{event?.topic || "-"}</span>,
-            <span className="mono-s">{attempt.id}</span>,
-          ],
+            <span className="mono-s">
+              <span>{attempt.event_id}</span>
+            </span>,
+            isDetailsOpen ? null : (
+              <span className="mono-s">
+                <span>{attempt.id}</span>
+              </span>
+            ),
+          ].filter((entry) => entry !== null),
           onClick: () => navigateAttempt(`/${attempt.id}`),
         };
       })
@@ -132,6 +152,10 @@ const Attempts: React.FC<AttemptsProps> = ({
           <Badge text={attemptsList?.models.length ?? 0} size="s" />
         </h2>
         <div className="destination-attempts__header-filters">
+          <div className="destination-attempts__header-search">
+            <EventIdSearch value={eventId.value} onChange={eventId.set} />
+          </div>
+
           <Dropdown
             trigger_icon={<CalendarIcon />}
             trigger={`Last ${timeRange}`}
@@ -228,26 +252,11 @@ const Attempts: React.FC<AttemptsProps> = ({
 
       <div
         className={`destination-attempts__table ${
-          attemptId ? "destination-attempts__table--active" : ""
+          isDetailsOpen ? "destination-attempts__table--active" : ""
         }`}
       >
         <Table
-          columns={[
-            {
-              header: "Delivered At",
-              width: 160,
-            },
-            {
-              header: "Status",
-              width: 160,
-            },
-            {
-              header: "Topic",
-            },
-            {
-              header: "Attempt ID",
-            },
-          ]}
+          columns={table_columns}
           rows={table_rows}
           footer={
             <div className="table__footer">
@@ -313,6 +322,11 @@ const useAttemptFilter = () => {
   const status = {
     value: searchParams.get("status") || "",
     set: (value: string) => handleFilterChange("status", value || null),
+  };
+
+  const eventId = {
+    value: searchParams.get("event_id") || "",
+    set: (value: string) => handleFilterChange("event_id", value || null),
   };
 
   const topics = {
@@ -381,6 +395,7 @@ const useAttemptFilter = () => {
   return {
     status,
     topics,
+    eventId,
     pagination,
     urlSearchParams,
   };
