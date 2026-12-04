@@ -397,17 +397,18 @@ func (p *KafkaPublisher) Publish(ctx context.Context, event *models.Event) (*des
 		metadataMap[k] = v
 	}
 
-	// Build parsed payload for partition key JMESPath evaluation
-	dataMap, err := event.ParsedData()
-	if err != nil {
-		return destregistry.NewFormatError("kafka", "", err)
-	}
-	if dataMap == nil {
-		dataMap = make(map[string]interface{})
-	}
-	payload := map[string]interface{}{
-		"metadata": metadataMap,
-		"data":     dataMap,
+	// Build parsed payload for partition key JMESPath evaluation. The data is
+	// parsed only when the template reads it.
+	payload := map[string]interface{}{"metadata": metadataMap}
+	if p.partitionKeyTemplate.ReadsData() {
+		dataMap, err := event.ParsedData()
+		if err != nil {
+			return destregistry.NewFormatError("kafka", "", err)
+		}
+		if dataMap == nil {
+			dataMap = make(map[string]interface{})
+		}
+		payload["data"] = dataMap
 	}
 
 	// Evaluate partition key

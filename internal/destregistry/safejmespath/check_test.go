@@ -158,7 +158,7 @@ func TestCheck_Accepts(t *testing.T) {
 	}
 	for _, template := range templates {
 		assert.NoError(t, Check(template), template)
-		compiled, err := Compile(template)
+		compiled, err := Compile(template, "data")
 		require.NoError(t, err, template)
 		assert.NotNil(t, compiled)
 	}
@@ -271,7 +271,7 @@ func TestCheck_Rejects(t *testing.T) {
 	}
 	for _, template := range templates {
 		assert.Error(t, Check(template), template)
-		_, err := Compile(template)
+		_, err := Compile(template, "data")
 		assert.Error(t, err, template)
 	}
 
@@ -290,4 +290,42 @@ func TestCheck_DeepTemplateDoesNotPanic(t *testing.T) {
 	deep := strings.Repeat("(", 500) + "data" + strings.Repeat(")", 500)
 	assert.NoError(t, Check(deep))
 	assert.Error(t, Check(strings.Repeat("to_string(", 500)+"data.a, data.b"+strings.Repeat(")", 500)))
+}
+
+func TestCompile_ReadsData(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		template string
+		dataKey  string
+		want     bool
+	}{
+		{`metadata.topic`, "data", false},
+		{`join('', [time.rfc3339_nano, '_', metadata."event-id", '.json'])`, "data", false},
+		{`not_null(metadata.a, time.unix, 'x')`, "data", false},
+		{`'literal'`, "data", false},
+		{"`1`", "data", false},
+		{`metadata.data`, "data", false},
+		{`data`, "data", true},
+		{`data.user.id`, "data", true},
+		{`data.items[0].id`, "data", true},
+		{`to_string(data.a)`, "data", true},
+		{`metadata.topic || data.a`, "data", true},
+		{`join('/', [metadata.topic, to_string(data.a)])`, "data", true},
+		{`join('/', [metadata.topic, metadata.a || time.unix])`, "data", false},
+
+		// With the data as the input, every path reads it.
+		{`'literal'`, "", false},
+		{`user.id`, "", true},
+		{`metadata.topic`, "", true},
+		{`data.a`, "", true},
+		{`items[0]`, "", true},
+		{`not_null(a, 'x')`, "", true},
+		{`join('-', ['x', b.c])`, "", true},
+	}
+	for _, tt := range tests {
+		compiled, err := Compile(tt.template, tt.dataKey)
+		require.NoError(t, err, tt.template)
+		assert.Equal(t, tt.want, compiled.ReadsData, "%s (data key %q)", tt.template, tt.dataKey)
+	}
 }
