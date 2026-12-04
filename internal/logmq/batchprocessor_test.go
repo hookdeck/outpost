@@ -256,7 +256,7 @@ func TestBatchProcessor_DuplicateMessages(t *testing.T) {
 		event := testutil.EventFactory.Any()
 		attempt := testutil.AttemptFactory.Any()
 		dest := testutil.DestinationFactory.Any()
-		entry := models.LogEntry{Event: &event, Attempt: &attempt, Destination: &dest}
+		entry := models.LogEntry{Event: &event, Attempt: &attempt, Destination: dest.Info()}
 		mock1, msg1 := newMockMessage(entry)
 		mock2, msg2 := newMockMessage(entry)
 
@@ -264,7 +264,7 @@ func TestBatchProcessor_DuplicateMessages(t *testing.T) {
 		otherEvent := testutil.EventFactory.Any()
 		otherAttempt := testutil.AttemptFactory.Any()
 		otherDest := testutil.DestinationFactory.Any()
-		otherEntry := models.LogEntry{Event: &otherEvent, Attempt: &otherAttempt, Destination: &otherDest}
+		otherEntry := models.LogEntry{Event: &otherEvent, Attempt: &otherAttempt, Destination: otherDest.Info()}
 		mock3, msg3 := newMockMessage(otherEntry)
 
 		require.NoError(t, bp.Add(ctx, msg1))
@@ -379,7 +379,7 @@ func TestBatchProcessor_AlertEvaluator_WithDestination(t *testing.T) {
 		entry := models.LogEntry{
 			Event:       &event,
 			Attempt:     &attempt,
-			Destination: &dest,
+			Destination: dest.Info(),
 		}
 
 		mock, msg := newMockMessage(entry)
@@ -449,7 +449,7 @@ func TestBatchProcessor_AlertEvaluator_Error(t *testing.T) {
 		entry := models.LogEntry{
 			Event:       &event,
 			Attempt:     &attempt,
-			Destination: &dest,
+			Destination: dest.Info(),
 		}
 
 		mock, msg := newMockMessage(entry)

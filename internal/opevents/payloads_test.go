@@ -46,7 +46,7 @@ func TestAttemptFailedEvent_Payload(t *testing.T) {
 		Code:          "500",
 	}
 
-	got, err := json.Marshal(opevents.AttemptFailedEvent(opevents.NewAlertDestination(dest), event, attempt).Data)
+	got, err := json.Marshal(opevents.AttemptFailedEvent(dest.Info(), event, attempt).Data)
 	require.NoError(t, err)
 
 	const want = `{"tenant_id":"tnt_1","event":{"id":"evt_1","tenant_id":"tnt_1","destination_id":"","matched_destination_ids":null,"topic":"user.created","eligible_for_retry":false,"time":"2026-01-02T03:04:05Z","metadata":null,"data":{"k":"v"}},"attempt":{"id":"att_1","tenant_id":"tnt_1","event_id":"evt_1","destination_id":"des_1","destination_type":"","attempt_number":1,"manual":false,"status":"failed","time":"2026-01-02T03:04:05Z","code":"500","response_data":null,"latency_ms":null},"destination":{"id":"des_1","tenant_id":"tnt_1","type":"webhook","topics":["user.created"],"config":{"url":"https://example.com/hook"},"created_at":"2026-01-02T03:04:05Z","disabled_at":"2026-01-02T04:04:05Z"}}`

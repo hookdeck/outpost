@@ -369,7 +369,7 @@ func (h *messageHandler) logDeliveryResult(ctx context.Context, task *models.Del
 	logEntry := models.LogEntry{
 		Event:       &task.Event,
 		Attempt:     attempt,
-		Destination: destination,
+		Destination: destination.Info(),
 
 		AttemptMax:       retry.maxRetries + 1,
 		NonRetryable:     retry.nonRetryable,

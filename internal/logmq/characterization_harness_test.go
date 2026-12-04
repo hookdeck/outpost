@@ -482,7 +482,7 @@ func makeEntryFull(destID, tenantID, attemptID, status string, attemptNumber int
 		testutil.DestinationFactory.WithID(destID),
 		testutil.DestinationFactory.WithTenantID(tenantID),
 	)
-	return models.LogEntry{Event: &event, Attempt: &attempt, Destination: &dest}
+	return models.LogEntry{Event: &event, Attempt: &attempt, Destination: dest.Info()}
 }
 
 func newCountingMessage(entry models.LogEntry) (*countingMessage, *mqs.Message) {

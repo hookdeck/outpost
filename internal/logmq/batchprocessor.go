@@ -342,7 +342,7 @@ func (bp *BatchProcessor) processEntry(ctx context.Context, entry *models.LogEnt
 			return
 		}
 		success := deliveryEvent{
-			event: opevents.AttemptSuccessEvent(opevents.NewAlertDestination(entry.Destination), entry.Event, entry.Attempt),
+			event: opevents.AttemptSuccessEvent(entry.Destination, entry.Event, entry.Attempt),
 		}
 		if bp.sendAll(ctx, []deliveryEvent{success}, entry) != nil {
 			msg.Nack()
@@ -358,7 +358,7 @@ func (bp *BatchProcessor) processEntry(ctx context.Context, entry *models.LogEnt
 	// attempt.success (a redelivery may re-emit; tolerated).
 	if !bp.alertsEnabled {
 		failed := deliveryEvent{
-			event: opevents.AttemptFailedEvent(opevents.NewAlertDestination(entry.Destination), entry.Event, entry.Attempt),
+			event: opevents.AttemptFailedEvent(entry.Destination, entry.Event, entry.Attempt),
 		}
 		if bp.sendAll(ctx, []deliveryEvent{failed}, entry) != nil {
 			msg.Nack()
@@ -449,7 +449,9 @@ func (bp *BatchProcessor) sendAll(ctx context.Context, events []deliveryEvent, e
 // payloads carry the destination's latest state (disabled) — attempt.failed
 // included, since they share the projection.
 func (bp *BatchProcessor) plan(ctx context.Context, eval alert.Evaluation, entry *models.LogEntry) ([]deliveryEvent, error) {
-	dest := opevents.NewAlertDestination(entry.Destination)
+	// Work on a copy: the disabled state goes into the payloads, not the queued entry.
+	destCopy := *entry.Destination
+	dest := &destCopy
 	var events []deliveryEvent
 
 	if cf := eval.ConsecutiveFailure; cf != nil {
