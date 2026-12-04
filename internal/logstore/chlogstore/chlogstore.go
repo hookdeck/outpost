@@ -253,6 +253,17 @@ func buildEventQuery(table string, req driver.ListEventRequest, q pagination.Que
 	return query, args, nil
 }
 
+// nonNilData returns data scanned from the data column, with an empty column
+// as empty, non-nil data. The driver points a scanned json.RawMessage at its
+// own copy of the row, so the data is used without another copy and is
+// read-only.
+func nonNilData(data json.RawMessage) json.RawMessage {
+	if data == nil {
+		return json.RawMessage{}
+	}
+	return data
+}
+
 func scanEvents(rows clickhouse.Rows) ([]eventWithPosition, error) {
 	var results []eventWithPosition
 	for rows.Next() {
@@ -264,7 +275,7 @@ func scanEvents(rows clickhouse.Rows) ([]eventWithPosition, error) {
 			eligibleForRetry      bool
 			eventTime             time.Time
 			metadataStr           string
-			dataStr               string
+			data                  json.RawMessage
 		)
 
 		err := rows.Scan(
@@ -275,7 +286,7 @@ func scanEvents(rows clickhouse.Rows) ([]eventWithPosition, error) {
 			&eligibleForRetry,
 			&eventTime,
 			&metadataStr,
-			&dataStr,
+			&data,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("scan failed: %w", err)
@@ -301,7 +312,7 @@ func scanEvents(rows clickhouse.Rows) ([]eventWithPosition, error) {
 				Topic:                 topic,
 				EligibleForRetry:      eligibleForRetry,
 				Time:                  eventTime,
-				Data:                  json.RawMessage(dataStr),
+				Data:                  nonNilData(data),
 				Metadata:              metadata,
 			},
 			eventTime: eventTime,
@@ -529,7 +540,7 @@ func scanAttemptRecords(rows clickhouse.Rows) ([]attemptRecordWithPosition, erro
 			eligibleForRetry bool
 			eventTime        time.Time
 			metadataStr      string
-			dataStr          string
+			data             json.RawMessage
 			attemptID        string
 			status           string
 			attemptTime      time.Time
@@ -549,7 +560,7 @@ func scanAttemptRecords(rows clickhouse.Rows) ([]attemptRecordWithPosition, erro
 			&eligibleForRetry,
 			&eventTime,
 			&metadataStr,
-			&dataStr,
+			&data,
 			&attemptID,
 			&status,
 			&attemptTime,
@@ -617,7 +628,7 @@ func scanAttemptRecords(rows clickhouse.Rows) ([]attemptRecordWithPosition, erro
 					Topic:            topic,
 					EligibleForRetry: eligibleForRetry,
 					Time:             eventTime,
-					Data:             json.RawMessage(dataStr),
+					Data:             nonNilData(data),
 					Metadata:         metadata,
 				},
 			},
@@ -662,7 +673,8 @@ func (s *logStoreImpl) RetrieveEvent(ctx context.Context, req driver.RetrieveEve
 
 	row := s.chDB.QueryRow(ctx, query, args...)
 
-	var metadataStr, dataStr string
+	var metadataStr string
+	var data json.RawMessage
 	event := &models.Event{}
 
 	if err := row.Scan(
@@ -673,7 +685,7 @@ func (s *logStoreImpl) RetrieveEvent(ctx context.Context, req driver.RetrieveEve
 		&event.EligibleForRetry,
 		&event.Time,
 		&metadataStr,
-		&dataStr,
+		&data,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -686,10 +698,8 @@ func (s *logStoreImpl) RetrieveEvent(ctx context.Context, req driver.RetrieveEve
 			return nil, fmt.Errorf("failed to unmarshal metadata: %w", err)
 		}
 	}
-	if dataStr != "" {
-		if err := json.Unmarshal([]byte(dataStr), &event.Data); err != nil {
-			return nil, fmt.Errorf("failed to unmarshal data: %w", err)
-		}
+	if len(data) > 0 {
+		event.Data = data // Read-only, see nonNilData.
 	}
 
 	if event.MatchedDestinationIDs == nil {
@@ -747,7 +757,7 @@ func (s *logStoreImpl) RetrieveAttempt(ctx context.Context, req driver.RetrieveA
 		eligibleForRetry bool
 		eventTime        time.Time
 		metadataStr      string
-		dataStr          string
+		data             json.RawMessage
 		attemptID        string
 		status           string
 		attemptTime      time.Time
@@ -767,7 +777,7 @@ func (s *logStoreImpl) RetrieveAttempt(ctx context.Context, req driver.RetrieveA
 		&eligibleForRetry,
 		&eventTime,
 		&metadataStr,
-		&dataStr,
+		&data,
 		&attemptID,
 		&status,
 		&attemptTime,
@@ -820,7 +830,7 @@ func (s *logStoreImpl) RetrieveAttempt(ctx context.Context, req driver.RetrieveA
 			Topic:            topic,
 			EligibleForRetry: eligibleForRetry,
 			Time:             eventTime,
-			Data:             json.RawMessage(dataStr),
+			Data:             nonNilData(data),
 			Metadata:         metadata,
 		},
 	}, nil
@@ -880,7 +890,7 @@ func (s *logStoreImpl) InsertMany(ctx context.Context, entries []*models.LogEntr
 				e.EligibleForRetry,
 				e.Time,
 				string(metadataJSON),
-				string(e.Data),
+				e.Data,
 			); err != nil {
 				return fmt.Errorf("events batch append failed: %w", err)
 			}
@@ -930,7 +940,7 @@ func (s *logStoreImpl) InsertMany(ctx context.Context, entries []*models.LogEntr
 			event.EligibleForRetry,
 			event.Time,
 			string(metadataJSON),
-			string(event.Data),
+			event.Data,
 			a.ID,
 			a.Status,
 			a.Time,
