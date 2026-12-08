@@ -9,6 +9,7 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
 	"gocloud.dev/pubsub"
 	_ "gocloud.dev/pubsub/mempubsub"
 )
@@ -52,11 +53,25 @@ type SubscribeOption func(*SubscribeOptions)
 // SubscribeOptions holds options for Subscribe.
 type SubscribeOptions struct {
 	Concurrency int
+	MaxBytes    int64
+	Logger      *zap.Logger
 }
 
 // WithConcurrency sets the max in-flight messages for the subscription.
 func WithConcurrency(n int) SubscribeOption {
 	return func(o *SubscribeOptions) { o.Concurrency = n }
+}
+
+// WithMaxBytes tells the subscription that its consumer stops receiving once
+// it holds n bytes of message bodies. GCP Pub/Sub then stops pulling messages
+// the consumer is not taking; the other queues ignore it. 0 means no limit.
+func WithMaxBytes(n int64) SubscribeOption {
+	return func(o *SubscribeOptions) { o.MaxBytes = n }
+}
+
+// WithLogger sets the logger for the subscription's debug and shutdown logs.
+func WithLogger(l *zap.Logger) SubscribeOption {
+	return func(o *SubscribeOptions) { o.Logger = l }
 }
 
 // ApplySubscribeOptions applies all options and returns the result.

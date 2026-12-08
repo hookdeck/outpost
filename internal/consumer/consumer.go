@@ -54,6 +54,7 @@ type Option = func(*consumerImplOptions)
 type consumerImplOptions struct {
 	name                 string
 	concurrency          int
+	maxBytes             int64
 	logger               *logging.Logger
 	maxConsecutiveErrors int
 	initialBackoff       time.Duration
@@ -69,6 +70,14 @@ func WithName(name string) func(*consumerImplOptions) {
 func WithConcurrency(concurrency int) func(*consumerImplOptions) {
 	return func(c *consumerImplOptions) {
 		c.concurrency = concurrency
+	}
+}
+
+// WithMaxBytes stops the consumer from receiving while the bodies of its
+// unsettled messages total n bytes or more. 0 means no limit.
+func WithMaxBytes(n int64) func(*consumerImplOptions) {
+	return func(c *consumerImplOptions) {
+		c.maxBytes = n
 	}
 }
 
@@ -111,6 +120,7 @@ func New(subscription mqs.Subscription, handler MessageHandler, opts ...func(*co
 		subscription:        subscription,
 		handler:             handler,
 		consumerImplOptions: *options,
+		bytes:               newByteBudget(options.maxBytes),
 	}
 }
 
@@ -118,6 +128,7 @@ type consumerImpl struct {
 	consumerImplOptions
 	subscription mqs.Subscription
 	handler      MessageHandler
+	bytes        *byteBudget
 }
 
 var _ Consumer = &consumerImpl{}
@@ -180,16 +191,22 @@ func (c *consumerImpl) runConcurrent(ctx context.Context) error {
 
 recvLoop:
 	for {
+		if err := c.bytes.wait(ctx); err != nil {
+			subscriptionErr = err
+			break recvLoop
+		}
+
 		msg, err := c.receiveWithRetry(ctx, &consecutiveErrors)
 		if err != nil {
 			subscriptionErr = err
 			break recvLoop
 		}
+		release := c.bytes.hold(msg)
 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			c.handleMessage(tracer, msg)
+			c.handleMessage(tracer, msg, release)
 		}()
 	}
 
@@ -215,16 +232,23 @@ recvLoop:
 			break recvLoop
 		}
 
+		if err := c.bytes.wait(ctx); err != nil {
+			<-sem
+			subscriptionErr = err
+			break recvLoop
+		}
+
 		msg, err := c.receiveWithRetry(ctx, &consecutiveErrors)
 		if err != nil {
 			<-sem
 			subscriptionErr = err
 			break recvLoop
 		}
+		release := c.bytes.hold(msg)
 
 		go func() {
 			defer func() { <-sem }() // Release the semaphore.
-			c.handleMessage(tracer, msg)
+			c.handleMessage(tracer, msg, release)
 		}()
 	}
 
@@ -237,7 +261,7 @@ recvLoop:
 	return subscriptionErr
 }
 
-func (c *consumerImpl) handleMessage(tracer trace.Tracer, msg *mqs.Message) {
+func (c *consumerImpl) handleMessage(tracer trace.Tracer, msg *mqs.Message, release func()) {
 	handlerCtx, span := tracer.Start(context.Background(), c.actionWithName("Consumer.Handle"))
 	defer span.End()
 
@@ -260,6 +284,11 @@ func (c *consumerImpl) handleMessage(tracer trace.Tracer, msg *mqs.Message) {
 		span.RecordError(err)
 		if c.logger != nil {
 			c.logger.Ctx(handlerCtx).Error("consumer handler error", zap.String("name", c.name), zap.Error(err))
+		}
+		// A handler may return nil and settle later, so bytes are released on
+		// settle. After an error nothing settles the message: release here.
+		if !msg.Settled() {
+			release()
 		}
 	}
 }

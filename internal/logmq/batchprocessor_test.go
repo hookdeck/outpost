@@ -25,7 +25,15 @@ import (
 type mockLogStore struct {
 	mu      sync.Mutex
 	entries []*models.LogEntry
+	batches []int
 	err     error
+}
+
+// batchSizes returns the entry count of each successful InsertMany call.
+func (m *mockLogStore) batchSizes() []int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]int(nil), m.batches...)
 }
 
 func (m *mockLogStore) InsertMany(ctx context.Context, entries []*models.LogEntry) error {
@@ -35,6 +43,7 @@ func (m *mockLogStore) InsertMany(ctx context.Context, entries []*models.LogEntr
 		return m.err
 	}
 	m.entries = append(m.entries, entries...)
+	m.batches = append(m.batches, len(entries))
 	return nil
 }
 

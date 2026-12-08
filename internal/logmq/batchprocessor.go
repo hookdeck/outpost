@@ -97,6 +97,13 @@ type AlertPipeline struct {
 type BatchProcessorConfig struct {
 	ItemCountThreshold int
 	DelayThreshold     time.Duration
+	// MaxBytes is the log consumer's byte limit. A batch is written once the
+	// bodies of its messages add up to half of it: a consumer near its limit
+	// receives nothing more, so the batch cannot grow and would otherwise
+	// wait out DelayThreshold. Half, so a batch still fills when the queue
+	// client stops reading just under the limit, as the GCP Pub/Sub one
+	// does. Zero means no byte threshold.
+	MaxBytes int64
 	// EmitTimeout is a test-only override for the per-send timeout; zero means
 	// the emitTimeout default. Production always runs the default.
 	EmitTimeout time.Duration
@@ -159,9 +166,11 @@ func NewBatchProcessor(ctx context.Context, logger *logging.Logger, logStore Log
 	// write, which holds back the consumer while the log store is slow.
 	b, err := batcher.New(batcher.Config{
 		MaxItems:    max(cfg.ItemCountThreshold, 0), // negative: no count limit, as before
+		MaxSize:     (max(cfg.MaxBytes, 0) + 1) / 2,
 		MaxWait:     cfg.DelayThreshold,
 		MaxInFlight: 1,
-	}, func(_ context.Context, msgs []*mqs.Message) { bp.processBatch(msgs) })
+	}, func(_ context.Context, msgs []*mqs.Message) { bp.processBatch(msgs) },
+		batcher.WithSize(func(msg *mqs.Message) int64 { return int64(len(msg.Body)) }))
 	if err != nil {
 		return nil, err
 	}
