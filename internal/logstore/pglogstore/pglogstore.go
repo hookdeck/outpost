@@ -104,14 +104,16 @@ func buildEventQuery(req driver.ListEventRequest, q pagination.QueryInput) (stri
 	argNum := 1
 
 	if len(req.TenantIDs) > 0 {
-		conditions = append(conditions, fmt.Sprintf("tenant_id = ANY($%d)", argNum))
-		args = append(args, req.TenantIDs)
+		cond, arg := matchAny("tenant_id", req.TenantIDs, argNum)
+		conditions = append(conditions, cond)
+		args = append(args, arg)
 		argNum++
 	}
 
 	if len(req.EventIDs) > 0 {
-		conditions = append(conditions, fmt.Sprintf("id = ANY($%d)", argNum))
-		args = append(args, req.EventIDs)
+		cond, arg := matchAny("id", req.EventIDs, argNum)
+		conditions = append(conditions, cond)
+		args = append(args, arg)
 		argNum++
 	}
 
@@ -122,8 +124,9 @@ func buildEventQuery(req driver.ListEventRequest, q pagination.QueryInput) (stri
 	}
 
 	if len(req.Topics) > 0 {
-		conditions = append(conditions, fmt.Sprintf("topic = ANY($%d)", argNum))
-		args = append(args, req.Topics)
+		cond, arg := matchAny("topic", req.Topics, argNum)
+		conditions = append(conditions, cond)
+		args = append(args, arg)
 		argNum++
 	}
 
@@ -193,12 +196,12 @@ func buildEventCursorCondition(compare, position string, argOffset int) (string,
 		return "", nil, err
 	}
 
-	condition := fmt.Sprintf(`(
-		time %s $%d
-		OR (time = $%d AND id %s $%d)
-	)`, compare, argOffset, argOffset+1, compare, argOffset+2)
+	// A row comparison is one index seek on (time, id) and on every
+	// (..., time DESC, id DESC) index; the expanded OR form is only a filter,
+	// so each page re-walked every newer row.
+	condition := fmt.Sprintf(`(time, id) %s ($%d, $%d)`, compare, argOffset, argOffset+1)
 
-	return condition, []any{eventTime, eventTime, eventID}, nil
+	return condition, []any{eventTime, eventID}, nil
 }
 
 func scanEvents(rows pgx.Rows) ([]eventWithPosition, error) {
@@ -317,26 +320,30 @@ func buildAttemptQuery(req driver.ListAttemptRequest, q pagination.QueryInput) (
 	argNum := 1
 
 	if len(req.TenantIDs) > 0 {
-		conditions = append(conditions, fmt.Sprintf("tenant_id = ANY($%d)", argNum))
-		args = append(args, req.TenantIDs)
+		cond, arg := matchAny("tenant_id", req.TenantIDs, argNum)
+		conditions = append(conditions, cond)
+		args = append(args, arg)
 		argNum++
 	}
 
 	if len(req.EventIDs) > 0 {
-		conditions = append(conditions, fmt.Sprintf("event_id = ANY($%d)", argNum))
-		args = append(args, req.EventIDs)
+		cond, arg := matchAny("event_id", req.EventIDs, argNum)
+		conditions = append(conditions, cond)
+		args = append(args, arg)
 		argNum++
 	}
 
 	if len(req.DestinationIDs) > 0 {
-		conditions = append(conditions, fmt.Sprintf("destination_id = ANY($%d)", argNum))
-		args = append(args, req.DestinationIDs)
+		cond, arg := matchAny("destination_id", req.DestinationIDs, argNum)
+		conditions = append(conditions, cond)
+		args = append(args, arg)
 		argNum++
 	}
 
 	if len(req.DestinationTypes) > 0 {
-		conditions = append(conditions, fmt.Sprintf("destination_type = ANY($%d)", argNum))
-		args = append(args, req.DestinationTypes)
+		cond, arg := matchAny("destination_type", req.DestinationTypes, argNum)
+		conditions = append(conditions, cond)
+		args = append(args, arg)
 		argNum++
 	}
 
@@ -347,8 +354,9 @@ func buildAttemptQuery(req driver.ListAttemptRequest, q pagination.QueryInput) (
 	}
 
 	if len(req.Topics) > 0 {
-		conditions = append(conditions, fmt.Sprintf("topic = ANY($%d)", argNum))
-		args = append(args, req.Topics)
+		cond, arg := matchAny("topic", req.Topics, argNum)
+		conditions = append(conditions, cond)
+		args = append(args, arg)
 		argNum++
 	}
 
@@ -438,12 +446,10 @@ func buildAttemptCursorCondition(compare, position string, argOffset int) (strin
 		return "", nil, err
 	}
 
-	condition := fmt.Sprintf(`(
-		time %s $%d
-		OR (time = $%d AND id %s $%d)
-	)`, compare, argOffset, argOffset+1, compare, argOffset+2)
+	// Row comparison: see buildEventCursorCondition.
+	condition := fmt.Sprintf(`(time, id) %s ($%d, $%d)`, compare, argOffset, argOffset+1)
 
-	return condition, []any{attemptTime, attemptTime, attemptID}, nil
+	return condition, []any{attemptTime, attemptID}, nil
 }
 
 // scanListedAttemptRecords fails on the first row that can't be decoded.
@@ -956,4 +962,18 @@ func attemptArrays(entries []*models.LogEntry) []any {
 		eventMetadatas,
 		latencies,
 	}
+}
+
+// matchAny filters column on one or more values. A single value is compared
+// with "=" rather than "= ANY(array)": the planner cannot take index order from
+// an array comparison, so ORDER BY time DESC LIMIT n over "tenant_id = ANY($1)
+// AND destination_id = ANY($2)" walks the primary key newest-first and filters
+// every newer row, while "tenant_id = $1 AND destination_id = $2" reads the
+// first n entries of idx_attempts_tenant_dest_time. With 1.5M attempts and a
+// destination whose latest attempt is old, that is seconds against microseconds.
+func matchAny(column string, values []string, argNum int) (string, any) {
+	if len(values) == 1 {
+		return fmt.Sprintf("%s = $%d", column, argNum), values[0]
+	}
+	return fmt.Sprintf("%s = ANY($%d)", column, argNum), values
 }
