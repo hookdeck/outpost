@@ -356,7 +356,10 @@ func rabbitURL(config *RabbitMQDestinationConfig, credentials *RabbitMQDestinati
 	if config.UseTLS {
 		scheme = "amqps"
 	}
-	return fmt.Sprintf("%s://%s:%s@%s", scheme, credentials.Username, credentials.Password, config.ServerURL)
+	// ServerURL is appended as is: it may carry a vhost path that url.URL.Host
+	// would escape.
+	userinfo := url.UserPassword(credentials.Username, credentials.Password)
+	return scheme + "://" + userinfo.String() + "@" + config.ServerURL
 }
 
 // ClassifyRabbitMQError returns a descriptive error code based on the error type.
