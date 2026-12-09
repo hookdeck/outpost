@@ -290,3 +290,32 @@ func TestRabbitMQPublisher_ReservedCharactersInCredentials(t *testing.T) {
 		})
 	}
 }
+
+func TestRabbitMQPublisher_InvalidServerURLHidesCredentials(t *testing.T) {
+	t.Parallel()
+	provider, err := destrabbitmq.New(testutil.Registry.MetadataLoader(), nil)
+	require.NoError(t, err)
+	destination := testutil.DestinationFactory.Any(
+		testutil.DestinationFactory.WithType("rabbitmq"),
+		testutil.DestinationFactory.WithConfig(map[string]string{
+			"server_url": "localhost:abc",
+			"exchange":   "test-exchange",
+		}),
+		testutil.DestinationFactory.WithCredentials(map[string]string{
+			"username": "guest",
+			"password": "p@ss-secret",
+		}),
+	)
+	publisher, err := provider.CreatePublisher(context.Background(), &destination)
+	require.NoError(t, err)
+	t.Cleanup(func() { publisher.Close() })
+
+	event := testutil.EventFactory.Any()
+	delivery, err := publisher.Publish(context.Background(), &event)
+	require.Error(t, err)
+	require.NotNil(t, delivery)
+	assert.Equal(t, "failed", delivery.Status)
+	assert.Contains(t, fmt.Sprint(delivery.Response), "invalid server URL")
+	assert.NotContains(t, fmt.Sprint(delivery.Response), "secret")
+	assert.NotContains(t, err.Error(), "secret")
+}

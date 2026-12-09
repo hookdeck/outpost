@@ -126,8 +126,17 @@ func (d *RabbitMQDestination) Preprocess(newDestination *models.Destination, ori
 	} else if newDestination.Config["tls"] == "" {
 		newDestination.Config["tls"] = "false" // default to false if omitted
 	}
-	if _, _, err := d.resolveMetadata(context.Background(), newDestination); err != nil {
+	config, credentials, err := d.resolveMetadata(context.Background(), newDestination)
+	if err != nil {
 		return err
+	}
+	if _, err := amqp091.ParseURI(rabbitURL(config, credentials)); err != nil {
+		return destregistry.NewErrDestinationValidation([]destregistry.ValidationErrorDetail{
+			{
+				Field: "config.server_url",
+				Type:  "invalid",
+			},
+		})
 	}
 	return nil
 }
@@ -286,7 +295,8 @@ func (p *RabbitMQPublisher) ensureConnection(ctx context.Context) error {
 func connect(ctx context.Context, amqpURL string, dialContext proxychain.DialFunc) (*amqp091.Connection, error) {
 	uri, err := amqp091.ParseURI(amqpURL)
 	if err != nil {
-		return nil, err
+		// The parse error quotes the URL, credentials included.
+		return nil, errInvalidServerURL
 	}
 	timeout := 30 * time.Second
 	if uri.ConnectionTimeout != 0 {
@@ -350,6 +360,8 @@ func openChannel(ctx context.Context, conn *amqp091.Connection) (*amqp091.Channe
 		return nil, ctx.Err()
 	}
 }
+
+var errInvalidServerURL = errors.New("invalid server URL")
 
 func rabbitURL(config *RabbitMQDestinationConfig, credentials *RabbitMQDestinationCredentials) string {
 	scheme := "amqp"
