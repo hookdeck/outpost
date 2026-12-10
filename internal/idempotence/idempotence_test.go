@@ -305,6 +305,61 @@ func TestIdempotence_SplitPhase(t *testing.T) {
 	})
 }
 
+// A processed mark has to outlive the short processing claim and last for the
+// SuccessfulTTL window, then expire. Both ways of setting it are checked.
+func TestIdempotence_ProcessedMarkLastsSuccessfulTTL(t *testing.T) {
+	t.Parallel()
+
+	const successfulTTL = time.Minute
+	opts := []func(*idempotence.IdempotenceImplOptions){
+		idempotence.WithTimeout(1 * time.Second),
+		idempotence.WithSuccessfulTTL(successfulTTL),
+	}
+
+	marks := []struct {
+		name string
+		mark func(ctx context.Context, i idempotence.Idempotence, key string) error
+	}{
+		{"MarkProcessed", func(ctx context.Context, i idempotence.Idempotence, key string) error {
+			return i.MarkProcessed(ctx, key)
+		}},
+		{"successful Exec", func(ctx context.Context, i idempotence.Idempotence, key string) error {
+			return i.Exec(ctx, key, func(context.Context) error { return nil })
+		}},
+	}
+
+	for _, tc := range marks {
+		runInBubble(t, tc.name, func(t *testing.T) {
+			i := newIdempotence(t, opts...)
+			ctx := context.Background()
+			key := testutil.RandomString(5)
+			require.NoError(t, tc.mark(ctx, i, key))
+
+			runs := 0
+			exec := func(context.Context) error {
+				runs++
+				return nil
+			}
+
+			// Well past the 1s claim timeout, one second before SuccessfulTTL.
+			time.Sleep(successfulTTL - time.Second)
+			processed, err := i.Processed(ctx, key)
+			require.NoError(t, err)
+			assert.True(t, processed, "the mark should last for SuccessfulTTL")
+			require.NoError(t, i.Exec(ctx, key, exec))
+			assert.Equal(t, 0, runs, "a redelivery within SuccessfulTTL should be skipped")
+
+			// One second after SuccessfulTTL.
+			time.Sleep(2 * time.Second)
+			processed, err = i.Processed(ctx, key)
+			require.NoError(t, err)
+			assert.False(t, processed, "the mark should expire after SuccessfulTTL")
+			require.NoError(t, i.Exec(ctx, key, exec))
+			assert.Equal(t, 1, runs, "once the mark expires the key runs again")
+		})
+	}
+}
+
 func TestIdempotenceIsolation(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

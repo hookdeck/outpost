@@ -13,11 +13,12 @@ import (
 	"github.com/hookdeck/outpost/internal/destregistry"
 	"github.com/hookdeck/outpost/internal/destregistry/providers/destawss3"
 	"github.com/hookdeck/outpost/internal/models"
+	"github.com/hookdeck/outpost/internal/util/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestAWSS3Publisher_Format_DefaultTemplate(t *testing.T) {
+func TestAWSS3Publisher_Format(t *testing.T) {
 	fixedTime := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
 	event := models.Event{
 		ID:    "event-123",
@@ -29,7 +30,6 @@ func TestAWSS3Publisher_Format_DefaultTemplate(t *testing.T) {
 		Data: json.RawMessage(`{"hello":"world"}`),
 	}
 
-	// Use default template
 	publisher := destawss3.NewAWSS3Publisher(
 		destregistry.NewBasePublisher(),
 		nil,
@@ -57,6 +57,51 @@ func TestAWSS3Publisher_Format_DefaultTemplate(t *testing.T) {
 	checksum := sha256.Sum256(event.Data)
 	expectedChecksum := base64.StdEncoding.EncodeToString(checksum[:])
 	assert.Equal(t, expectedChecksum, *input.ChecksumSHA256)
+}
+
+// With no key_template, or an empty one, the provider falls back to its own
+// default key. That key has to name the event, so two events of one topic
+// stamped with the same time go to two objects instead of one overwriting the
+// other.
+func TestAWSS3Provider_DefaultKeyIsPerEvent(t *testing.T) {
+	provider, err := destawss3.New(testutil.Registry.MetadataLoader(), nil)
+	require.NoError(t, err)
+
+	fixedTime := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	first := models.Event{ID: "event-1", Time: fixedTime, Topic: "user.created", Data: json.RawMessage(`{}`)}
+	second := models.Event{ID: "event-2", Time: fixedTime, Topic: "user.created", Data: json.RawMessage(`{}`)}
+	prefix := fixedTime.Format(time.RFC3339Nano) + "_"
+
+	configs := []struct {
+		name   string
+		config map[string]string
+	}{
+		{"key_template not set", map[string]string{"bucket": "my-bucket", "region": "us-east-1"}},
+		{"key_template empty", map[string]string{"bucket": "my-bucket", "region": "us-east-1", "key_template": ""}},
+	}
+
+	for _, tc := range configs {
+		t.Run(tc.name, func(t *testing.T) {
+			destination := testutil.DestinationFactory.Any(
+				testutil.DestinationFactory.WithType("aws_s3"),
+				testutil.DestinationFactory.WithConfig(tc.config),
+				testutil.DestinationFactory.WithCredentials(map[string]string{"key": "k", "secret": "s"}),
+			)
+			publisher, err := provider.CreatePublisher(context.Background(), &destination)
+			require.NoError(t, err)
+			s3Publisher, ok := publisher.(*destawss3.AWSS3Publisher)
+			require.True(t, ok)
+
+			key := func(event models.Event) string {
+				input, err := s3Publisher.Format(context.Background(), &event)
+				require.NoError(t, err)
+				return *input.Key
+			}
+
+			assert.Equal(t, prefix+"event-1.json", key(first))
+			assert.Equal(t, prefix+"event-2.json", key(second))
+		})
+	}
 }
 
 func TestAWSS3Publisher_Format_DatePartitionTemplate(t *testing.T) {
