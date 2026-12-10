@@ -60,6 +60,12 @@ Any failed delivery attempt can be manually retried via the [Retry API](/docs/ou
 
 If a destination is disabled — through the API, tenant portal, or automatically due to a [failure threshold](/docs/outpost/features/operator-events) — events published to that tenant will not be delivered to it. Disabled destinations cannot be retried until re-enabled.
 
+## Deleted Destinations
+
+Deleting a destination is final. Events still queued for it are dropped: they are not delivered, not logged, and can't be retried.
+
+After the delete, the destination's own endpoints and retries to it return `404`, and it no longer appears in the destinations list or the tenant portal. Its past events and attempts stay readable through the API, see [Delivery Attempts](#delivery-attempts).
+
 ## Delivery Attempts
 
 Each delivery attempt records:
@@ -73,23 +79,3 @@ Access delivery attempts via the [API Reference](/docs/outpost/api#attempts), th
 Attempts of a deleted destination stay in the event log: list them with the `destination_id` filter on [list attempts](/docs/outpost/api#listattempts). The deleted destination's own endpoints, including its attempts endpoints, return `404`.
 
 To receive attempts as they happen, subscribe to the `attempt.success` and `attempt.failed` [operator events](/docs/outpost/features/operator-events). They fire once per delivery attempt.
-
-## Deleted destinations
-
-When you delete a destination, Outpost keeps a record of it in the tenant store, marked as deleted, for 7 days. Its events and attempts stay in the log store, so you can still read its delivery history.
-
-Requests that target the destination itself return `404 destination not found`. Requests for its history keep working.
-
-| Request | Before delete | After delete |
-|---------|---------------|--------------|
-| `GET`, `PATCH`, `DELETE /tenants/:tenant_id/destinations/:destination_id`, `PUT …/enable`, `PUT …/disable` | `200` | `404 destination not found` |
-| `GET …/destinations/:destination_id/attempts` and `…/attempts/:attempt_id` | `200` | `404 destination not found` |
-| `GET /tenants/:tenant_id/destinations` | Lists it | Does not list it |
-| `GET /attempts?destination_id=…`, `GET /attempts/:attempt_id` | `200` | `200`, the history stays readable |
-| Same requests with `include=destination` | Destination object on each attempt | No `destination` field |
-| `GET /events?destination_id=…`, `GET /events/:event_id` | `200` | `200` |
-| `POST /retry` with its `destination_id` | `202` | `404 destination not found` |
-
-Events still queued for a deleted destination are acknowledged. They are not delivered and not logged.
-
-When the 7-day record expires, every request returns the same response as before.
