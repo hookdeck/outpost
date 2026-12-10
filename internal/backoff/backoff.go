@@ -1,6 +1,9 @@
 package backoff
 
-import "time"
+import (
+	"math"
+	"time"
+)
 
 type Backoff interface {
 	// Duration returns the duration to wait before retrying the operation.
@@ -17,21 +20,25 @@ type ExponentialBackoff struct {
 var _ Backoff = &ExponentialBackoff{}
 
 func (b *ExponentialBackoff) Duration(retries int) time.Duration {
-	return b.Interval * time.Duration(intPow(b.Base, retries))
-}
+	if retries < 0 {
+		retries = 0
+	}
+	if b.Interval <= 0 || b.Base <= 1 {
+		return b.Interval
+	}
 
-// @see https://stackoverflow.com/a/75657949
-func intPow(base, exp int) int {
-	result := 1
-	for {
-		if exp&1 == 1 {
-			result *= base
+	// Multiply with saturation: the retry count comes from configuration
+	// (retry_max_limit), not from this package, so an unbounded exponent
+	// must not wrap the duration negative. A wrapped delay would make the
+	// scheduler treat the retry as due immediately, and a MinimumBackoff
+	// floor would silently collapse every later delay to the floor.
+	result := b.Interval
+	base := time.Duration(b.Base)
+	for range retries {
+		if result > time.Duration(math.MaxInt64)/base {
+			return time.Duration(math.MaxInt64)
 		}
-		exp >>= 1
-		if exp == 0 {
-			break
-		}
-		base *= base
+		result *= base
 	}
 	return result
 }
@@ -57,6 +64,9 @@ var _ Backoff = &ScheduledBackoff{}
 func (b *ScheduledBackoff) Duration(retries int) time.Duration {
 	if len(b.Schedule) == 0 {
 		return 0
+	}
+	if retries < 0 {
+		retries = 0
 	}
 	if retries >= len(b.Schedule) {
 		// Return last value for attempts beyond schedule

@@ -2,6 +2,7 @@ package backoff_test
 
 import (
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -136,6 +137,28 @@ func TestBackoff_Scheduled(t *testing.T) {
 		}
 		testBackoff(t, "ScheduledBackoff{Single}", bo, testCases)
 	})
+}
+
+func TestBackoff_ExponentialSaturates(t *testing.T) {
+	t.Parallel()
+
+	bo := &backoff.ExponentialBackoff{
+		Interval: 30 * time.Second,
+		Base:     2,
+	}
+	// 30s * 2^100 overflows int64 several times over; the delay must
+	// saturate at the maximum duration instead of wrapping negative.
+	assert.Equal(t, time.Duration(math.MaxInt64), bo.Duration(100))
+	assert.Equal(t, time.Duration(math.MaxInt64), bo.Duration(1000))
+	// A negative retry count is clamped to the first delay.
+	assert.Equal(t, 30*time.Second, bo.Duration(-1))
+}
+
+func TestBackoff_ScheduledNegativeRetries(t *testing.T) {
+	t.Parallel()
+
+	bo := &backoff.ScheduledBackoff{Schedule: []time.Duration{time.Minute, time.Hour}}
+	assert.Equal(t, time.Minute, bo.Duration(-1))
 }
 
 func TestBackoff_Minimum(t *testing.T) {
