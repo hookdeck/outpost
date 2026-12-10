@@ -90,17 +90,49 @@ func (s mcpDeliveryStatusInfo) MarshalJSON() ([]byte, error) {
 // reaches back far enough to find the last success behind a run of failures.
 const mcpDeliveryHistoryLimit = 20
 
+// mcpDeliveryHistoryWindow caps how far back a refresh reads, whatever the
+// subscription's age. The ClickHouse attempts table is ordered by attempt time
+// and partitioned by month, with only bloom-filter indexes on tenant and
+// destination, and keeps attempts forever by default. Without a lower time
+// bound, a quiet subscription (fewer than the limit of attempts) makes every
+// renewal read back through all partitions. 30 days bounds that to at most two
+// monthly partitions, and a failure older than a month is stale for a client
+// that renews at least every grant TTL.
+const mcpDeliveryHistoryWindow = 30 * 24 * time.Hour
+
+// mcpDeliveryHistoryTimeout bounds the log store call. The health fields are
+// a courtesy on a renewal, so a slow log store must not hold the renewal up:
+// 1s is well above a pruned, indexed read and well below a client's request
+// timeout. A timeout falls back like any other log store error.
+const mcpDeliveryHistoryTimeout = time.Second
+
 // deliveryStatus reports the subscription's health for a refresh. It reads
 // the latest attempts of the destination in one bounded query. A log store
-// error never fails the renewal: the result then carries active only.
+// error or timeout never fails the renewal: the result then carries active
+// only.
+//
+// lastError, lastDeliveryAt and failedSince follow attempt time across all of
+// the subscription's events, not event order: a failing retry of an old event
+// that lands after a newer event's success makes lastError report the failure.
+//
+// Only attempts since the destination was created count. Subscription ids are
+// derived from the tenant, callback URL, event name and arguments, so a
+// subscription that expired or was unsubscribed and is subscribed again gets
+// the same id; its earlier incarnation's failures must not be reported. The
+// destination's CreatedAt is reset when it is created again and kept when it
+// is refreshed.
 func (h *MCPSubscribeHandlers) deliveryStatus(ctx context.Context, tenantID string, destination *models.Destination) *mcpDeliveryStatusInfo {
 	status := &mcpDeliveryStatusInfo{Active: destination.DisabledAt == nil}
-	if h.logStore == nil {
-		return status
+	since := destination.CreatedAt
+	if floor := time.Now().Add(-mcpDeliveryHistoryWindow); since.Before(floor) {
+		since = floor
 	}
+	ctx, cancel := context.WithTimeout(ctx, mcpDeliveryHistoryTimeout)
+	defer cancel()
 	resp, err := h.logStore.ListAttempt(ctx, logstore.ListAttemptRequest{
 		TenantIDs:      []string{tenantID},
 		DestinationIDs: []string{destination.ID},
+		TimeFilter:     logstore.TimeFilter{GTE: &since},
 		SortOrder:      "desc",
 		Limit:          mcpDeliveryHistoryLimit,
 	})

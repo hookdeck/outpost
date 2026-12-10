@@ -36,6 +36,24 @@ func seedMCPAttempt(t *testing.T, h *apiTest, destinationID, attemptID, status, 
 	require.NoError(t, h.logStore.InsertMany(t.Context(), []*models.LogEntry{{Event: e, Attempt: a}}))
 }
 
+func mapKeys(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+// blockingLogStore never answers a ListAttempt before the context ends.
+type blockingLogStore struct {
+	logstore.LogStore
+}
+
+func (s *blockingLogStore) ListAttempt(ctx context.Context, _ logstore.ListAttemptRequest) (logstore.ListAttemptResponse, error) {
+	<-ctx.Done()
+	return logstore.ListAttemptResponse{}, ctx.Err()
+}
+
 // refreshStatus subscribes, seeds attempts, renews and returns the raw
 // deliveryStatus of the renewal.
 func refreshStatus(t *testing.T, h *apiTest, seed func(destinationID string)) map[string]any {
@@ -53,7 +71,9 @@ func refreshStatus(t *testing.T, h *apiTest, seed func(destinationID string)) ma
 }
 
 func TestMCPSubscribeRefreshDeliveryStatus(t *testing.T) {
-	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	// The attempts are seeded after the subscription is created, so they fall
+	// after its CreatedAt, which the handler sets from the real clock.
+	base := time.Now().Truncate(time.Second).Add(time.Hour)
 	at := func(minutes int) time.Time { return base.Add(time.Duration(minutes) * time.Minute) }
 	stamp := func(minutes int) string { return at(minutes).Format(time.RFC3339) }
 
@@ -153,9 +173,16 @@ func TestMCPSubscribeRefreshDeliveryStatus(t *testing.T) {
 		h := newSubscribeTest(t, &stubVerifier{})
 		first := requireSubscribed(t, postMCP(h, mcpSubscribePath, subscribeParams()))
 		seedMCPAttempt(t, h, first.ID, "a1", models.AttemptStatusFailed, "401", at(0))
-		raw := postMCP(h, mcpSubscribePath, subscribeParams()).Body.String()
-		assert.NotContains(t, raw, "Invalid signature")
-		assert.NotContains(t, raw, "Unauthorized")
+		resp := postMCP(h, mcpSubscribePath, subscribeParams())
+		requireSubscribed(t, resp)
+		var body struct {
+			DeliveryStatus map[string]any `json:"deliveryStatus"`
+		}
+		require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
+		assert.Equal(t, "http_4xx", body.DeliveryStatus["lastError"], "the failure was read, so the check below can fail")
+		assert.NotContains(t, resp.Body.String(), "Invalid signature")
+		assert.NotContains(t, resp.Body.String(), "401", "the status code is only a category")
+		assert.ElementsMatch(t, []string{"active", "lastError", "failedSince"}, mapKeys(body.DeliveryStatus))
 	})
 
 	t.Run("it reads one bounded page of this subscription's attempts", func(t *testing.T) {
@@ -183,5 +210,132 @@ func TestMCPSubscribeRefreshDeliveryStatus(t *testing.T) {
 		})
 		assert.Equal(t, "http_4xx", got["lastError"])
 		assert.NotContains(t, got, "failedSince", "the run may reach back past the page")
+	})
+
+	t.Run("the query is bounded below by the subscription's creation", func(t *testing.T) {
+		store := &listRecordingLogStore{LogStore: logstore.NewMemLogStore()}
+		h := newSubscribeTest(t, &stubVerifier{}, withLogStore(store))
+		first := requireSubscribed(t, postMCP(h, mcpSubscribePath, subscribeParams()))
+		created := storedSubscription(t, h, first.ID).CreatedAt
+
+		requireSubscribed(t, postMCP(h, mcpSubscribePath, subscribeParams()))
+		require.Len(t, store.lists, 1)
+		require.NotNil(t, store.lists[0].TimeFilter.GTE)
+		assert.True(t, store.lists[0].TimeFilter.GTE.Equal(created), "a young subscription reads back to its creation")
+		assert.Nil(t, store.lists[0].TimeFilter.LTE)
+	})
+
+	t.Run("a long-lived subscription reads back at most 30 days", func(t *testing.T) {
+		h := newSubscribeTest(t, &stubVerifier{})
+		first := requireSubscribed(t, postMCP(h, mcpSubscribePath, subscribeParams()))
+		old := storedSubscription(t, h, first.ID)
+		old.CreatedAt = time.Now().Add(-90 * 24 * time.Hour)
+		require.NoError(t, h.tenantStore.UpsertDestination(t.Context(), *old))
+		seedMCPAttempt(t, h, first.ID, "a1", models.AttemptStatusFailed, "401", time.Now().Add(-45*24*time.Hour))
+
+		resp := postMCP(h, mcpSubscribePath, subscribeParams())
+		requireSubscribed(t, resp)
+		var body struct {
+			DeliveryStatus map[string]any `json:"deliveryStatus"`
+		}
+		require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
+		assert.Nil(t, body.DeliveryStatus["lastError"], "a failure older than the window is not read")
+
+		seedMCPAttempt(t, h, first.ID, "a2", models.AttemptStatusFailed, "401", time.Now().Add(-10*24*time.Hour))
+		resp = postMCP(h, mcpSubscribePath, subscribeParams())
+		require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
+		assert.Equal(t, "http_4xx", body.DeliveryStatus["lastError"], "a failure inside the window is read")
+	})
+
+	t.Run("a failure from before the subscription was created is ignored", func(t *testing.T) {
+		h := newSubscribeTest(t, &stubVerifier{})
+		got := refreshStatus(t, h, func(id string) {
+			// An earlier incarnation with the same derived id.
+			seedMCPAttempt(t, h, id, "a1", models.AttemptStatusFailed, "401", time.Now().Add(-time.Hour))
+		})
+		assert.Equal(t, map[string]any{"active": true, "lastError": nil}, got)
+	})
+
+	t.Run("a log store that does not answer in time falls back to active only", func(t *testing.T) {
+		store := &blockingLogStore{LogStore: logstore.NewMemLogStore()}
+		h := newSubscribeTest(t, &stubVerifier{}, withLogStore(store))
+		requireSubscribed(t, postMCP(h, mcpSubscribePath, subscribeParams()))
+
+		start := time.Now()
+		resp := postMCP(h, mcpSubscribePath, subscribeParams())
+		elapsed := time.Since(start)
+		requireSubscribed(t, resp)
+		var body struct {
+			DeliveryStatus map[string]any `json:"deliveryStatus"`
+		}
+		require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
+		assert.Equal(t, map[string]any{"active": true}, body.DeliveryStatus)
+		assert.GreaterOrEqual(t, elapsed, time.Second, "it waited for the timeout")
+		assert.Less(t, elapsed, 5*time.Second)
+	})
+
+	t.Run("attempt times are reported in whole seconds", func(t *testing.T) {
+		h := newSubscribeTest(t, &stubVerifier{})
+		got := refreshStatus(t, h, func(id string) {
+			seedMCPAttempt(t, h, id, "a1", models.AttemptStatusSuccess, "200", at(0).Add(250*time.Millisecond))
+			seedMCPAttempt(t, h, id, "a2", models.AttemptStatusFailed, "401", at(1).Add(999*time.Millisecond))
+		})
+		assert.Equal(t, stamp(0), got["lastDeliveryAt"])
+		assert.Equal(t, stamp(1), got["failedSince"])
+	})
+
+	t.Run("a disabled subscription reports active false with its history", func(t *testing.T) {
+		h := newSubscribeTest(t, &stubVerifier{})
+		first := requireSubscribed(t, postMCP(h, mcpSubscribePath, subscribeParams()))
+		disabled := storedSubscription(t, h, first.ID)
+		now := time.Now()
+		disabled.DisabledAt = &now
+		require.NoError(t, h.tenantStore.UpsertDestination(t.Context(), *disabled))
+		seedMCPAttempt(t, h, first.ID, "a1", models.AttemptStatusSuccess, "200", at(0))
+		seedMCPAttempt(t, h, first.ID, "a2", models.AttemptStatusFailed, "401", at(1))
+
+		resp := postMCP(h, mcpSubscribePath, subscribeParams())
+		requireSubscribed(t, resp)
+		var body struct {
+			DeliveryStatus map[string]any `json:"deliveryStatus"`
+		}
+		require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
+		assert.Equal(t, map[string]any{
+			"active": false, "lastError": "http_4xx", "lastDeliveryAt": stamp(0), "failedSince": stamp(1),
+		}, body.DeliveryStatus)
+		assert.Nil(t, storedSubscription(t, h, first.ID).DisabledAt, "the renewal re-enables it")
+	})
+
+	t.Run("an uncategorised latest failure reports lastError null and still dates the failure run", func(t *testing.T) {
+		h := newSubscribeTest(t, &stubVerifier{})
+		got := refreshStatus(t, h, func(id string) {
+			seedMCPAttempt(t, h, id, "a1", models.AttemptStatusFailed, "401", at(0))
+			seedMCPAttempt(t, h, id, "a2", models.AttemptStatusFailed, "401", at(1))
+			seedMCPAttempt(t, h, id, "a3", models.AttemptStatusFailed, "ERR", at(2))
+		})
+		assert.Contains(t, got, "lastError")
+		assert.Nil(t, got["lastError"], "ERR fits no category")
+		assert.Equal(t, stamp(0), got["failedSince"], "failedSince counts every failed attempt, categorised or not")
+		assert.NotContains(t, got, "lastDeliveryAt")
+	})
+
+	t.Run("another tenant's attempts under the same destination id are not counted", func(t *testing.T) {
+		h := newSubscribeTest(t, &stubVerifier{})
+		got := refreshStatus(t, h, func(id string) {
+			e := ef.AnyPointer(ef.WithID("e-other"), ef.WithTenantID("t2"), ef.WithTopic("user.created"))
+			a := attemptForEvent(e, af.WithID("a-other"), af.WithDestinationID(id),
+				af.WithStatus(models.AttemptStatusFailed), af.WithCode("503"), af.WithTime(at(0)))
+			require.NoError(t, h.logStore.InsertMany(t.Context(), []*models.LogEntry{{Event: e, Attempt: a}}))
+		})
+		assert.Equal(t, map[string]any{"active": true, "lastError": nil}, got)
+	})
+
+	t.Run("lastError follows attempt time, so a failing retry of an older event wins over a newer success", func(t *testing.T) {
+		h := newSubscribeTest(t, &stubVerifier{})
+		got := refreshStatus(t, h, func(id string) {
+			seedMCPAttempt(t, h, id, "a1", models.AttemptStatusSuccess, "200", at(0)) // event e-a1
+			seedMCPAttempt(t, h, id, "a2", models.AttemptStatusFailed, "503", at(5))  // retry of another event
+		})
+		assert.Equal(t, "http_5xx", got["lastError"])
 	})
 }
