@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/hookdeck/outpost/internal/destregistry"
 	"github.com/hookdeck/outpost/internal/destregistry/providers/destmcp"
+	"github.com/hookdeck/outpost/internal/logstore"
 	"github.com/hookdeck/outpost/internal/mcpevents"
 	"github.com/hookdeck/outpost/internal/models"
 	"github.com/hookdeck/outpost/internal/tenantstore"
@@ -20,17 +21,18 @@ import (
 type MCPSubscribeHandlers struct {
 	// store is the unfiltered store: it holds the subscriptions that the
 	// destinations API hides.
-	store   tenantstore.TenantStore
-	dest    *DestinationHandlers
-	tenants *TenantHandlers
+	store    tenantstore.TenantStore
+	logStore logstore.LogStore
+	dest     *DestinationHandlers
+	tenants  *TenantHandlers
 	// on is false while MCP is off; the routes then answer 404.
 	on bool
 	// unavailable is why the event definitions are unusable; the routes then answer 503.
 	unavailable error
 }
 
-func NewMCPSubscribeHandlers(store tenantstore.TenantStore, dest *DestinationHandlers, tenants *TenantHandlers, on bool, unavailable error) *MCPSubscribeHandlers {
-	return &MCPSubscribeHandlers{store: store, dest: dest, tenants: tenants, on: on, unavailable: unavailable}
+func NewMCPSubscribeHandlers(store tenantstore.TenantStore, logStore logstore.LogStore, dest *DestinationHandlers, tenants *TenantHandlers, on bool, unavailable error) *MCPSubscribeHandlers {
+	return &MCPSubscribeHandlers{store: store, logStore: logStore, dest: dest, tenants: tenants, on: on, unavailable: unavailable}
 }
 
 type mcpSubscribeResult struct {
@@ -42,8 +44,116 @@ type mcpSubscribeResult struct {
 	DeliveryStatus *mcpDeliveryStatusInfo `json:"deliveryStatus,omitempty"`
 }
 
+// mcpDeliveryStatusInfo is the SEP-3415 deliveryStatus of a refreshed
+// subscription. The delivery history fields are set only when the attempt log
+// was read (historyKnown): lastError then always appears, null when the latest
+// attempt succeeded, and is left out when the log could not be read, so a
+// client never takes "unknown" for "healthy".
 type mcpDeliveryStatusInfo struct {
-	Active bool `json:"active"`
+	Active         bool
+	LastDeliveryAt *time.Time
+	// LastError is one of the fixed lastError categories, or "" for none.
+	LastError    string
+	FailedSince  *time.Time
+	historyKnown bool
+}
+
+func (s mcpDeliveryStatusInfo) MarshalJSON() ([]byte, error) {
+	out := struct {
+		Active         bool            `json:"active"`
+		LastDeliveryAt *string         `json:"lastDeliveryAt,omitempty"`
+		LastError      json.RawMessage `json:"lastError,omitempty"`
+		FailedSince    *string         `json:"failedSince,omitempty"`
+	}{Active: s.Active}
+	if s.LastDeliveryAt != nil {
+		v := s.LastDeliveryAt.UTC().Format(time.RFC3339)
+		out.LastDeliveryAt = &v
+	}
+	if s.FailedSince != nil {
+		v := s.FailedSince.UTC().Format(time.RFC3339)
+		out.FailedSince = &v
+	}
+	if s.historyKnown {
+		out.LastError = json.RawMessage("null")
+		if s.LastError != "" {
+			quoted, err := json.Marshal(s.LastError)
+			if err != nil {
+				return nil, err
+			}
+			out.LastError = quoted
+		}
+	}
+	return json.Marshal(out)
+}
+
+// mcpDeliveryHistoryLimit bounds the one attempt query a refresh makes. It
+// reaches back far enough to find the last success behind a run of failures.
+const mcpDeliveryHistoryLimit = 20
+
+// deliveryStatus reports the subscription's health for a refresh. It reads
+// the latest attempts of the destination in one bounded query. A log store
+// error never fails the renewal: the result then carries active only.
+func (h *MCPSubscribeHandlers) deliveryStatus(ctx context.Context, tenantID string, destination *models.Destination) *mcpDeliveryStatusInfo {
+	status := &mcpDeliveryStatusInfo{Active: destination.DisabledAt == nil}
+	if h.logStore == nil {
+		return status
+	}
+	resp, err := h.logStore.ListAttempt(ctx, logstore.ListAttemptRequest{
+		TenantIDs:      []string{tenantID},
+		DestinationIDs: []string{destination.ID},
+		SortOrder:      "desc",
+		Limit:          mcpDeliveryHistoryLimit,
+	})
+	if err != nil {
+		h.dest.logger.Ctx(ctx).Warn("mcp subscription refresh could not read delivery attempts",
+			zap.String("tenant_id", tenantID),
+			zap.String("destination_id", destination.ID),
+			zap.Error(err),
+		)
+		return status
+	}
+	status.applyAttempts(resp.Data, mcpDeliveryHistoryLimit)
+	return status
+}
+
+// applyAttempts fills the delivery history from records, newest first. limit
+// is the page size requested: fewer records than that means they are the whole
+// history.
+func (s *mcpDeliveryStatusInfo) applyAttempts(records []*logstore.AttemptRecord, limit int) {
+	s.historyKnown = true
+	var attempts []*models.Attempt
+	for _, r := range records {
+		if r != nil && r.Attempt != nil {
+			attempts = append(attempts, r.Attempt)
+		}
+	}
+	if len(attempts) == 0 {
+		return
+	}
+	if attempts[0].Status != models.AttemptStatusFailed {
+		t := attempts[0].Time
+		s.LastDeliveryAt = &t
+		return
+	}
+	s.LastError = mcpevents.DeliveryErrorCategory(attempts[0].Code)
+
+	// The run of failures ends at the last success, or at the start of the
+	// history. When the page is full and holds no success, the run may reach
+	// back further than the page, so failedSince is left out rather than
+	// guessed.
+	runStart := attempts[0].Time
+	for _, a := range attempts {
+		if a.Status != models.AttemptStatusFailed {
+			t := a.Time
+			s.LastDeliveryAt = &t
+			s.FailedSince = &runStart
+			return
+		}
+		runStart = a.Time
+	}
+	if len(attempts) < limit {
+		s.FailedSince = &runStart
+	}
 }
 
 // abortMCPError answers 422 with the error under mcp_error, ready to be
@@ -227,7 +337,7 @@ func (h *MCPSubscribeHandlers) refresh(ctx context.Context, tenant *models.Tenan
 		ResultType:     "complete",
 		ID:             destination.ID,
 		RefreshBefore:  mcpevents.FormatRefreshBefore(expiresAt),
-		DeliveryStatus: &mcpDeliveryStatusInfo{Active: existing.DisabledAt == nil},
+		DeliveryStatus: h.deliveryStatus(ctx, tenant.ID, existing),
 	}, nil
 }
 

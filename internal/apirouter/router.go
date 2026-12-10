@@ -156,7 +156,7 @@ func NewRouter(cfg RouterConfig, deps RouterDeps) http.Handler {
 	topicHandlers := NewTopicHandlers(deps.Logger, cfg.Topics)
 	metricsHandlers := NewMetricsHandlers(deps.Logger, deps.LogStore)
 	mcpEventsHandlers := NewMCPEventsHandlers(deps.Logger, deps.MCPCatalog, deps.MCPEventsError)
-	mcpSubscribeHandlers := NewMCPSubscribeHandlers(deps.TenantStore, destinationHandlers, tenantHandlers, cfg.MCPSubscribe, deps.MCPEventsError)
+	mcpSubscribeHandlers := NewMCPSubscribeHandlers(deps.TenantStore, deps.LogStore, destinationHandlers, tenantHandlers, cfg.MCPSubscribe, deps.MCPEventsError)
 
 	routes := []RouteDefinition{
 		// Schemas & Topics
