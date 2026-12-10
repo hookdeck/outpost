@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAWSS3Publisher_Format_DefaultTemplate(t *testing.T) {
+func TestAWSS3Publisher_Format(t *testing.T) {
 	fixedTime := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
 	event := models.Event{
 		ID:    "event-123",
@@ -30,7 +30,6 @@ func TestAWSS3Publisher_Format_DefaultTemplate(t *testing.T) {
 		Data: json.RawMessage(`{"hello":"world"}`),
 	}
 
-	// Use default template
 	publisher := destawss3.NewAWSS3Publisher(
 		destregistry.NewBasePublisher(),
 		nil,
@@ -63,7 +62,7 @@ func TestAWSS3Publisher_Format_DefaultTemplate(t *testing.T) {
 // With no key_template, or an empty one, the provider falls back to its own
 // default key. That key has to name the event, so two events of one topic
 // stamped with the same time go to two objects instead of one overwriting the
-// other, while a retry of the same event writes the same object again.
+// other.
 func TestAWSS3Provider_DefaultKeyIsPerEvent(t *testing.T) {
 	provider, err := destawss3.New(testutil.Registry.MetadataLoader(), nil)
 	require.NoError(t, err)
@@ -101,7 +100,6 @@ func TestAWSS3Provider_DefaultKeyIsPerEvent(t *testing.T) {
 
 			assert.Equal(t, prefix+"event-1.json", key(first))
 			assert.Equal(t, prefix+"event-2.json", key(second))
-			assert.Equal(t, key(first), key(first), "a retry of one event keeps its key")
 		})
 	}
 }
