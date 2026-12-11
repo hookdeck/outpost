@@ -143,9 +143,9 @@ func NewManualDeliveryTask(event Event, destinationID string, attemptNumber int)
 // to exist for proper data consistency. The logmq consumer validates this
 // requirement and rejects entries missing either field.
 type LogEntry struct {
-	Event       *Event       `json:"event"`
-	Attempt     *Attempt     `json:"attempt"`
-	Destination *Destination `json:"destination,omitempty"` // carried for alert evaluation in logmq; ignored by logstore
+	Event       *Event           `json:"event"`
+	Attempt     *Attempt         `json:"attempt"`
+	Destination *DestinationInfo `json:"destination,omitempty"` // carried for alert evaluation in logmq; ignored by logstore
 
 	// Inputs to alert evaluation; not stored. AttemptMax is the attempt count
 	// the delivery was allowed (retries + 1); 0 = unknown.

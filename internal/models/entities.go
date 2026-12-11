@@ -63,6 +63,31 @@ type Destination struct {
 	ExpiresAt *time.Time `json:"-" redis:"expires_at"`
 }
 
+// DestinationInfo is the part of a Destination that travels on the log queue and
+// in operator event payloads. It leaves out credentials and delivery metadata.
+type DestinationInfo struct {
+	ID         string     `json:"id"`
+	TenantID   string     `json:"tenant_id"`
+	Type       string     `json:"type"`
+	Topics     Topics     `json:"topics"`
+	Config     Config     `json:"config"`
+	CreatedAt  time.Time  `json:"created_at"`
+	DisabledAt *time.Time `json:"disabled_at"`
+}
+
+// Info returns the destination without credentials or delivery metadata.
+func (d *Destination) Info() *DestinationInfo {
+	return &DestinationInfo{
+		ID:         d.ID,
+		TenantID:   d.TenantID,
+		Type:       d.Type,
+		Topics:     d.Topics,
+		Config:     d.Config,
+		CreatedAt:  d.CreatedAt,
+		DisabledAt: d.DisabledAt,
+	}
+}
+
 func (d *Destination) IsExpired(now time.Time) bool {
 	return d.ExpiresAt != nil && !now.Before(*d.ExpiresAt)
 }
