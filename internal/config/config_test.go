@@ -87,6 +87,7 @@ func TestDefaultValues(t *testing.T) {
 	assert.Equal(t, "config/outpost/destinations", cfg.Destinations.MetadataPath)
 	assert.Equal(t, 10, cfg.LogBatchThresholdSeconds)
 	assert.Equal(t, 1000, cfg.LogBatchSize)
+	assert.Equal(t, 32<<20, cfg.LogBatchMaxBytes)
 	assert.Equal(t, "", cfg.Destinations.Webhook.HeaderPrefix)
 }
 

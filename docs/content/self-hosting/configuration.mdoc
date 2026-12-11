@@ -94,6 +94,7 @@ Choose one for event log persistence:
 | `CLICKHOUSE_READ_TIMEOUT_SECONDS` | Seconds to wait for a ClickHouse query's response (default: `30`) |
 | `CLICKHOUSE_IDLE_CLOSE_SECONDS` | Seconds without any ClickHouse call after which the connection pool is closed; the next call reconnects (default: `300`) |
 | `CLICKHOUSE_LOG_RETENTION_TTL_DAYS` | Days to retain event and delivery logs in ClickHouse (default: `0`, retained indefinitely). No PostgreSQL equivalent; see the [Event & Delivery Log](/docs/outpost/self-hosting/guides/event-delivery-log) guide. |
+| `LOG_BATCH_MAX_BYTES` | Size in bytes of the queued log messages at which a batch is written, even if `LOG_BATCH_SIZE` and `LOG_BATCH_THRESHOLD_SECONDS` aren't reached; a batch can exceed it by its last message (default: `33554432`, 32 MiB; `0` = no byte limit). The log service keeps every message of a batch in memory until it is written, so with large event payloads this limits the batch's memory where `LOG_BATCH_SIZE` alone can't. |
 | `LOG_BATCH_SIZE` | Max delivery attempts written to the log store in one batch (default: `1000`) |
 | `LOG_BATCH_THRESHOLD_SECONDS` | Max seconds delivery attempts are buffered before they are written to the log store (default: `10`). Also the minimum retry delay; retries at this minimum can run up to about this long late while the attempt is written. A lower value allows shorter retries in exchange for more frequent, smaller writes, and `0` writes each attempt right away with no minimum. |
 
