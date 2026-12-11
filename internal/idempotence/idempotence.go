@@ -2,7 +2,10 @@ package idempotence
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/hookdeck/outpost/internal/redis"
@@ -17,7 +20,20 @@ const (
 	StatusProcessed      = "processed"
 )
 
+// statusPollInterval is how often a duplicate checks on the run in flight.
+const statusPollInterval = 200 * time.Millisecond
+
 var ErrConflict = errors.New("conflict")
+
+// clearClaimScript deletes the key only while it still holds the caller's
+// claim (ARGV[1]), so a run that outlived its claim can't remove the claim
+// another run has taken since.
+var clearClaimScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+	return redis.call('DEL', KEYS[1])
+end
+return 0
+`)
 
 // Idempotence deduplicates work by key. Exec is the packaged form: it claims
 // the key, runs the callback, and marks the key processed — for work that
@@ -99,7 +115,8 @@ func (i *IdempotenceImpl) prefixKey(key string) string {
 
 func (i *IdempotenceImpl) Exec(ctx context.Context, key string, exec func(context.Context) error) error {
 	prefixedKey := i.prefixKey(key)
-	isIdempotent, err := i.checkIdempotency(ctx, prefixedKey)
+	claim := newClaim()
+	isIdempotent, err := i.checkIdempotency(ctx, prefixedKey, claim)
 	if err != nil {
 		return err
 	}
@@ -118,21 +135,8 @@ func (i *IdempotenceImpl) Exec(ctx context.Context, key string, exec func(contex
 		if processingStatus == StatusProcessed {
 			return nil
 		}
-		if processingStatus == StatusProcessing {
-			time.Sleep(i.options.Timeout)
-			status, err := i.getIdempotencyStatus(ctx, prefixedKey)
-			if err != nil {
-				if err == redis.Nil {
-					// The previous consumer has err-ed and removed the processing key. We should also err
-					// so that it can be retried later.
-					return ErrConflict
-				}
-				return err
-			}
-			if status == StatusProcessed {
-				return nil
-			}
-			return ErrConflict
+		if isProcessing(processingStatus) {
+			return i.waitForProcessed(ctx, prefixedKey)
 		}
 		return errors.New("unknown idempotency status")
 	}
@@ -143,7 +147,7 @@ func (i *IdempotenceImpl) Exec(ctx context.Context, key string, exec func(contex
 	// continue. WithoutCancel so the clear runs even when ctx is canceled.
 	defer func() {
 		if !completed {
-			_ = i.clearIdempotency(context.WithoutCancel(ctx), prefixedKey)
+			_ = i.clearIdempotency(context.WithoutCancel(ctx), prefixedKey, claim)
 			span.End()
 		}
 	}()
@@ -155,7 +159,7 @@ func (i *IdempotenceImpl) Exec(ctx context.Context, key string, exec func(contex
 		// claim TTL (options.Timeout) expires it — retries in that window get
 		// ErrConflict, then self-heal. Rare and bounded, so not worth the fix
 		// yet; if it bites, clear on context.WithoutCancel(ctx).
-		clearErr := i.clearIdempotency(ctx, prefixedKey)
+		clearErr := i.clearIdempotency(ctx, prefixedKey, claim)
 		if clearErr != nil {
 			finalErr := errors.Join(err, clearErr)
 			span.RecordError(finalErr)
@@ -195,8 +199,46 @@ func (i *IdempotenceImpl) MarkProcessed(ctx context.Context, key string) error {
 	return i.markProcessedIdempotency(ctx, i.prefixKey(key))
 }
 
-func (i *IdempotenceImpl) checkIdempotency(ctx context.Context, idempotencyKey string) (bool, error) {
-	idempotentValue, err := i.redisClient.SetNX(ctx, idempotencyKey, StatusProcessing, i.options.Timeout).Result()
+// newClaim returns a processing status unique to one Exec call, so the call
+// can tell its own claim from a later one on the same key.
+func newClaim() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:]) // never fails
+	return StatusProcessing + ":" + hex.EncodeToString(b[:])
+}
+
+func isProcessing(status string) bool {
+	return status == StatusProcessing || strings.HasPrefix(status, StatusProcessing+":")
+}
+
+// waitForProcessed waits for the run holding the key to resolve, for at most
+// the claim timeout. It returns nil once the key is processed and ErrConflict
+// otherwise, so that the message is retried later.
+func (i *IdempotenceImpl) waitForProcessed(ctx context.Context, idempotencyKey string) error {
+	deadline := time.Now().Add(i.options.Timeout)
+	for {
+		wait := time.Until(deadline)
+		if wait <= 0 {
+			return ErrConflict
+		}
+		time.Sleep(min(wait, statusPollInterval))
+		status, err := i.getIdempotencyStatus(ctx, idempotencyKey)
+		if err != nil {
+			if err == redis.Nil {
+				// The previous consumer has err-ed and removed the processing key. We should also err
+				// so that it can be retried later.
+				return ErrConflict
+			}
+			return err
+		}
+		if status == StatusProcessed {
+			return nil
+		}
+	}
+}
+
+func (i *IdempotenceImpl) checkIdempotency(ctx context.Context, idempotencyKey, claim string) (bool, error) {
+	idempotentValue, err := i.redisClient.SetNX(ctx, idempotencyKey, claim, i.options.Timeout).Result()
 	if err != nil {
 		return false, err
 	}
@@ -211,6 +253,6 @@ func (i *IdempotenceImpl) markProcessedIdempotency(ctx context.Context, idempote
 	return i.redisClient.Set(ctx, idempotencyKey, StatusProcessed, i.options.SuccessfulTTL).Err()
 }
 
-func (i *IdempotenceImpl) clearIdempotency(ctx context.Context, idempotencyKey string) error {
-	return i.redisClient.Del(ctx, idempotencyKey).Err()
+func (i *IdempotenceImpl) clearIdempotency(ctx context.Context, idempotencyKey, claim string) error {
+	return clearClaimScript.Run(ctx, i.redisClient, []string{idempotencyKey}, claim).Err()
 }

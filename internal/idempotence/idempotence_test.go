@@ -102,7 +102,7 @@ func TestIdempotence_Success(t *testing.T) {
 		errchan := make(chan error, 1)
 		go func() {
 			time.Sleep(100 * time.Millisecond)
-			// A concurrent claim makes Exec wait the full Timeout (1s) before checking status.
+			// A concurrent claim makes Exec wait until the 1st exec resolves.
 			errchan <- i.Exec(ctx, key, exec) // 2nd exec
 		}()
 		var count atomic.Int64
@@ -485,6 +485,99 @@ func TestIdempotence_Failure(t *testing.T) {
 		assert.Equal(t, errExec, err2, "second execution should return exec error")
 		assert.EqualValues(t, 2, count.Load(), "should execute twice")
 	})
+}
+
+// A run that outlives its claim loses it to the next run. When it then fails,
+// it must leave that run's claim alone, or a third run starts alongside it.
+func TestIdempotence_FailureAfterClaimExpiredKeepsNextClaim(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		i := newIdempotence(t,
+			idempotence.WithTimeout(5*time.Second),
+			idempotence.WithSuccessfulTTL(24*time.Hour),
+		)
+		ctx := context.Background()
+		key := testutil.RandomString(5)
+
+		var runs atomic.Int64
+		run := func(d time.Duration, err error) func(context.Context) error {
+			return func(context.Context) error {
+				runs.Add(1)
+				time.Sleep(d)
+				return err
+			}
+		}
+
+		errExec := errors.New("exec error")
+		err1chan := make(chan error, 1)
+		err2chan := make(chan error, 1)
+		go func() {
+			// Claim expires at 5s, the run fails at 8s.
+			err1chan <- i.Exec(ctx, key, run(8*time.Second, errExec))
+		}()
+		go func() {
+			// Claims the expired key at 6s and holds it until 10s.
+			time.Sleep(6 * time.Second)
+			err2chan <- i.Exec(ctx, key, run(4*time.Second, nil))
+		}()
+
+		// 1st run has failed, 2nd run is still in flight.
+		time.Sleep(9 * time.Second)
+		err3 := i.Exec(ctx, key, run(0, nil))
+
+		assert.Equal(t, errExec, <-err1chan)
+		assert.NoError(t, <-err2chan)
+		assert.NoError(t, err3, "should wait for the 2nd run instead of running")
+		assert.EqualValues(t, 2, runs.Load(), "the 3rd exec should not run")
+	})
+}
+
+// A duplicate of a run in flight returns as soon as that run resolves, not
+// after the whole claim timeout: the timeout covers the slowest run.
+func TestIdempotence_DuplicateReturnsWhenRunResolves(t *testing.T) {
+	t.Parallel()
+
+	const timeout = 15 * time.Second
+	opts := []func(*idempotence.IdempotenceImplOptions){
+		idempotence.WithTimeout(timeout),
+		idempotence.WithSuccessfulTTL(24 * time.Hour),
+	}
+	errExec := errors.New("exec error")
+
+	tests := []struct {
+		name    string
+		execErr error
+		wantErr error
+	}{
+		{"run succeeds", nil, nil},
+		{"run fails", errExec, idempotence.ErrConflict},
+	}
+
+	for _, tc := range tests {
+		runInBubble(t, tc.name, func(t *testing.T) {
+			i := newIdempotence(t, opts...)
+			ctx := context.Background()
+			key := testutil.RandomString(5)
+
+			var runs atomic.Int64
+			exec := func(context.Context) error {
+				runs.Add(1)
+				time.Sleep(8 * time.Second)
+				return tc.execErr
+			}
+
+			start := time.Now()
+			go func() {
+				i.Exec(ctx, key, exec) // 1st exec
+			}()
+			time.Sleep(time.Second)
+			err := i.Exec(ctx, key, exec) // 2nd exec
+
+			assert.Equal(t, tc.wantErr, err)
+			assert.EqualValues(t, 1, runs.Load(), "should execute once")
+			assert.Less(t, time.Since(start), 10*time.Second, "should not wait for the claim timeout")
+		})
+	}
 }
 
 // Setup:
