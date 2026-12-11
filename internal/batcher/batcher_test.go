@@ -48,6 +48,33 @@ func TestNew_Validates(t *testing.T) {
 	assert.Error(t, err)
 	_, err = batcher.New(batcher.Config{MaxInFlight: -1, MaxWait: time.Second}, noop)
 	assert.Error(t, err)
+	_, err = batcher.New(batcher.Config{MaxSize: -1, MaxWait: time.Second}, noop)
+	assert.Error(t, err)
+	_, err = batcher.New(batcher.Config{MaxSize: 1, MaxWait: time.Second}, noop)
+	assert.Error(t, err, "MaxSize without a size function")
+}
+
+func TestBatcher_FlushesAtMaxSize(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var r recorder
+		size := batcher.WithSize(func(item int) int64 { return int64(item) })
+		b, err := batcher.New(batcher.Config{MaxItems: 10, MaxSize: 10, MaxWait: time.Hour}, r.flush, size)
+		require.NoError(t, err)
+		defer b.Close()
+
+		// 4 + 5 stays under the size; 3 more reaches it and the batch goes
+		// out whole. The count is restarted for the next batch.
+		for _, item := range []int{4, 5, 3, 9} {
+			require.NoError(t, b.Add(t.Context(), item))
+		}
+		synctest.Wait()
+		assert.Equal(t, []int{3}, r.sizes())
+
+		require.NoError(t, b.Add(t.Context(), 1))
+		synctest.Wait()
+		assert.Equal(t, []int{3, 2}, r.sizes())
+	})
 }
 
 func TestBatcher_FlushesAtMaxItems(t *testing.T) {

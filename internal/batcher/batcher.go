@@ -17,6 +17,9 @@ type Config struct {
 	// MaxItems flushes a batch when it holds this many items, and caps the
 	// size of every batch. 0 flushes on MaxWait only.
 	MaxItems int
+	// MaxSize flushes a batch when the sizes of its items, as reported by the
+	// WithSize function, add up to at least this much. 0 means no size limit.
+	MaxSize int64
 	// MaxWait flushes a batch this long after its first item was added. Items
 	// left over after a batch was taken wait MaxWait again from then.
 	MaxWait time.Duration
@@ -39,9 +42,14 @@ type Batcher[T any] struct {
 	slots chan struct{}
 	wg    sync.WaitGroup
 
+	// size reports the size of an item for MaxSize; nil when unused.
+	size func(T) int64
+
 	mu      sync.Mutex
 	pending []T
-	timer   *time.Timer
+	// pendingSize is the total size of pending; kept only when MaxSize is set.
+	pendingSize int64
+	timer       *time.Timer
 	// gen identifies the batch the timer was armed for, so a timer that fires
 	// after its batch was taken does nothing.
 	gen    uint64
@@ -53,12 +61,12 @@ type Batcher[T any] struct {
 // New returns a running batcher that calls flush with each batch. The context
 // passed to flush is canceled when Close is called; Close still flushes the
 // pending items, so flush decides whether to finish the work or fail it.
-func New[T any](cfg Config, flush func(context.Context, []T)) (*Batcher[T], error) {
+func New[T any](cfg Config, flush func(context.Context, []T), opts ...Option[T]) (*Batcher[T], error) {
 	if flush == nil {
 		return nil, errors.New("batcher: flush is required")
 	}
-	if cfg.MaxItems < 0 || cfg.MaxInFlight < 0 {
-		return nil, errors.New("batcher: MaxItems and MaxInFlight must not be negative")
+	if cfg.MaxItems < 0 || cfg.MaxInFlight < 0 || cfg.MaxSize < 0 {
+		return nil, errors.New("batcher: MaxItems, MaxSize and MaxInFlight must not be negative")
 	}
 	if cfg.MaxWait <= 0 {
 		return nil, errors.New("batcher: MaxWait must be positive")
@@ -68,12 +76,36 @@ func New[T any](cfg Config, flush func(context.Context, []T)) (*Batcher[T], erro
 	if cfg.MaxInFlight > 0 {
 		b.slots = make(chan struct{}, cfg.MaxInFlight)
 	}
+	for _, opt := range opts {
+		opt(b)
+	}
+	if cfg.MaxSize > 0 && b.size == nil {
+		return nil, errors.New("batcher: MaxSize requires WithSize")
+	}
 	return b, nil
 }
 
-// Add queues item. When item fills a batch, Add starts its flush, first
-// waiting for a free slot if MaxInFlight flushes are running. If ctx ends
-// while waiting, Add returns nil and the item stays queued for the timer.
+// Option configures a Batcher.
+type Option[T any] func(*Batcher[T])
+
+// WithSize sets the function that reports an item's size for Config.MaxSize.
+func WithSize[T any](size func(T) int64) Option[T] {
+	return func(b *Batcher[T]) { b.size = size }
+}
+
+// fullLocked reports whether the pending items make a batch that is flushed
+// without waiting for the timer. Caller holds mu.
+func (b *Batcher[T]) fullLocked() bool {
+	if b.cfg.MaxItems > 0 && len(b.pending) >= b.cfg.MaxItems {
+		return true
+	}
+	return b.cfg.MaxSize > 0 && b.pendingSize >= b.cfg.MaxSize
+}
+
+// Add queues item. When item fills a batch, by count or by size, Add starts
+// its flush, first waiting for a free slot if MaxInFlight flushes are running.
+// If ctx ends while waiting, Add returns nil and the item stays queued for the
+// timer.
 func (b *Batcher[T]) Add(ctx context.Context, item T) error {
 	b.mu.Lock()
 	if b.closed {
@@ -81,10 +113,13 @@ func (b *Batcher[T]) Add(ctx context.Context, item T) error {
 		return ErrClosed
 	}
 	b.pending = append(b.pending, item)
+	if b.cfg.MaxSize > 0 {
+		b.pendingSize += b.size(item)
+	}
 	if len(b.pending) == 1 {
 		b.armTimer()
 	}
-	full := b.cfg.MaxItems > 0 && len(b.pending) >= b.cfg.MaxItems
+	full := b.fullLocked()
 	b.mu.Unlock()
 	if !full {
 		return nil
@@ -94,7 +129,7 @@ func (b *Batcher[T]) Add(ctx context.Context, item T) error {
 		return nil
 	}
 	b.mu.Lock()
-	if b.closed || len(b.pending) < b.cfg.MaxItems {
+	if b.closed || !b.fullLocked() {
 		// Close or another Add took the batch; leftovers flush on the timer.
 		b.mu.Unlock()
 		b.release()
@@ -164,6 +199,12 @@ func (b *Batcher[T]) take() []T {
 	b.pending = b.pending[n:]
 	if len(b.pending) == 0 {
 		b.pending = nil
+	}
+	if b.cfg.MaxSize > 0 {
+		b.pendingSize = 0
+		for _, item := range b.pending {
+			b.pendingSize += b.size(item)
+		}
 	}
 	b.gen++
 	if b.timer != nil {

@@ -137,7 +137,6 @@ func (q *GCPPubSubQueue) Publish(ctx context.Context, incomingMessage IncomingMe
 
 func (q *GCPPubSubQueue) Subscribe(ctx context.Context, opts ...SubscribeOption) (Subscription, error) {
 	o := ApplySubscribeOptions(opts)
-	concurrency := o.Concurrency
 
 	var clientOpts []option.ClientOption
 	if q.config.ServiceAccountCredentials != "" {
@@ -147,31 +146,22 @@ func (q *GCPPubSubQueue) Subscribe(ctx context.Context, opts ...SubscribeOption)
 		}
 		clientOpts = append(clientOpts, option.WithCredentials(creds))
 	}
+	return q.subscribe(ctx, o, clientOpts...)
+}
 
+func (q *GCPPubSubQueue) subscribe(ctx context.Context, o SubscribeOptions, clientOpts ...option.ClientOption) (Subscription, error) {
+	if o.MaxBytes > 0 {
+		return newGCPStreamSubscription(ctx, q.config.ProjectID, q.config.SubscriptionID, o, q.visibilityTimeout, clientOpts)
+	}
+
+	concurrency := o.Concurrency
 	client, err := nativepubsub.NewClient(ctx, q.config.ProjectID, clientOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("create pubsub client: %w", err)
 	}
 
 	sub := client.Subscription(q.config.SubscriptionID)
-	sub.ReceiveSettings.MaxOutstandingMessages = concurrency
-	// Use a single StreamingPull stream per subscription to keep concurrency
-	// control explicit; scaling is done at the subscription level, not via
-	// additional goroutines within a subscription.
-	sub.ReceiveSettings.NumGoroutines = 1
-	// Disable automatic lease extension so messages are not held beyond the
-	// subscription's ack deadline. We are intentional about consumer processing
-	// logic and do not want the SDK silently extending message leases — if a
-	// handler exceeds the ack deadline, the message should be redelivered.
-	sub.ReceiveSettings.MaxExtension = -1 * time.Second
-	// The native SDK sends a "receipt modack" (ModifyAckDeadline) when it first
-	// receives a message, using its internal ack-latency p99 as the deadline
-	// (minimum 10s). This overrides the subscription's ackDeadlineSeconds on the
-	// server side. Without MinExtensionPeriod, a subscription configured with a
-	// 60s ack deadline effectively becomes 10s, causing premature redelivery for
-	// any handler that takes >10s. Setting MinExtensionPeriod to match the
-	// subscription's visibility timeout prevents this override.
-	sub.ReceiveSettings.MinExtensionPeriod = q.visibilityTimeout
+	q.configureReceive(&sub.ReceiveSettings, o)
 
 	msgChan := make(chan *Message, concurrency)
 	subCtx, cancel := context.WithCancel(ctx)
@@ -206,6 +196,27 @@ func (q *GCPPubSubQueue) Subscribe(ctx context.Context, opts ...SubscribeOption)
 	}()
 
 	return s, nil
+}
+
+func (q *GCPPubSubQueue) configureReceive(rs *nativepubsub.ReceiveSettings, o SubscribeOptions) {
+	rs.MaxOutstandingMessages = o.Concurrency
+	// Use a single StreamingPull stream per subscription to keep concurrency
+	// control explicit; scaling is done at the subscription level, not via
+	// additional goroutines within a subscription.
+	rs.NumGoroutines = 1
+	// Disable automatic lease extension so messages are not held beyond the
+	// subscription's ack deadline. We are intentional about consumer processing
+	// logic and do not want the SDK silently extending message leases — if a
+	// handler exceeds the ack deadline, the message should be redelivered.
+	rs.MaxExtension = -1 * time.Second
+	// The native SDK sends a "receipt modack" (ModifyAckDeadline) when it first
+	// receives a message, using its internal ack-latency p99 as the deadline
+	// (minimum 10s). This overrides the subscription's ackDeadlineSeconds on the
+	// server side. Without MinExtensionPeriod, a subscription configured with a
+	// 60s ack deadline effectively becomes 10s, causing premature redelivery for
+	// any handler that takes >10s. Setting MinExtensionPeriod to match the
+	// subscription's visibility timeout prevents this override.
+	rs.MinExtensionPeriod = q.visibilityTimeout
 }
 
 // gcpNativeSubscription bridges the native SDK StreamingPull to the mqs.Subscription interface.
