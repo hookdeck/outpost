@@ -47,6 +47,8 @@ type discardBatch struct{ chdriver.Batch }
 func (discardBatch) Append(...any) error { return nil }
 func (discardBatch) Send() error         { return nil }
 func (discardBatch) Close() error        { return nil }
+func (discardBatch) Abort() error        { return nil }
+func (discardBatch) Flush() error        { return nil }
 
 // The guard tests are not parallel: allocation counts would include other
 // tests' garbage.

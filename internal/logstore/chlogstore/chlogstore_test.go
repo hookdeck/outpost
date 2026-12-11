@@ -1,8 +1,11 @@
 package chlogstore
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -579,4 +582,123 @@ func TestListLatestAttempts_UndecodableRowPushedOutFailsOwnKey(t *testing.T) {
 	assert.ErrorContains(t, keyErrs[keyB], "metadata")
 	require.Len(t, got, 1)
 	assert.Equal(t, "dup_bad_att_a", got[keyA].Attempt.ID)
+}
+
+func TestInsertMany_LargeBatchFlushesIntoBlocks(t *testing.T) {
+	testutil.CheckIntegrationTest(t)
+
+	chDB := setupClickHouseConnection(t)
+	ctx := context.Background()
+	store := NewLogStore(chDB, "")
+
+	// Enough payload to cross batchFlushBytes several times in both inserts.
+	const n = 12
+	size := batchFlushBytes / 3
+	tenantID, destID := "flush_tenant", "flush_dest"
+	t0 := time.Now().Truncate(time.Second).Add(-10 * time.Minute)
+	want := make(map[string]json.RawMessage, n)
+	entries := make([]*models.LogEntry, 0, n)
+	for i := range n {
+		id := fmt.Sprintf("flush_evt_%02d", i)
+		data := json.RawMessage(`"` + strings.Repeat(string(rune('a'+i)), size) + `"`)
+		want[id] = data
+		entries = append(entries, &models.LogEntry{
+			Event: testutil.EventFactory.AnyPointer(
+				testutil.EventFactory.WithID(id),
+				testutil.EventFactory.WithTenantID(tenantID),
+				testutil.EventFactory.WithDestinationID(destID),
+				testutil.EventFactory.WithTime(t0),
+				testutil.EventFactory.WithData(data),
+			),
+			Attempt: testutil.AttemptFactory.AnyPointer(
+				testutil.AttemptFactory.WithID("att_"+id),
+				testutil.AttemptFactory.WithTenantID(tenantID),
+				testutil.AttemptFactory.WithEventID(id),
+				testutil.AttemptFactory.WithDestinationID(destID),
+				testutil.AttemptFactory.WithStatus("success"),
+				testutil.AttemptFactory.WithTime(t0),
+			),
+		})
+	}
+	require.NoError(t, store.InsertMany(ctx, entries))
+
+	for id, data := range want {
+		event, err := store.RetrieveEvent(ctx, driver.RetrieveEventRequest{TenantID: tenantID, EventID: id})
+		require.NoError(t, err)
+		require.NotNil(t, event)
+		assert.True(t, bytes.Equal(data, event.Data), "event %s data differs", id)
+
+		rec, err := store.RetrieveAttempt(ctx, driver.RetrieveAttemptRequest{TenantID: tenantID, AttemptID: "att_" + id})
+		require.NoError(t, err)
+		require.NotNil(t, rec)
+		assert.True(t, bytes.Equal(data, rec.Event.Data), "attempt %s event data differs", id)
+	}
+
+	var events, attempts uint64
+	require.NoError(t, chDB.QueryRow(ctx, "SELECT count() FROM events WHERE tenant_id = ?", tenantID).Scan(&events))
+	require.NoError(t, chDB.QueryRow(ctx, "SELECT count() FROM attempts WHERE tenant_id = ?", tenantID).Scan(&attempts))
+	assert.EqualValues(t, n, events)
+	assert.EqualValues(t, n, attempts)
+}
+
+func TestInsertMany_LargeBatchAllocationBudget(t *testing.T) {
+	testutil.CheckIntegrationTest(t)
+	if raceEnabled {
+		t.Skip("race detector changes allocations")
+	}
+
+	chDB := setupClickHouseConnection(t)
+	ctx := context.Background()
+	store := NewLogStore(chDB, "")
+
+	const (
+		n         = 16
+		entrySize = 1 << 20
+	)
+	tenantID, destID := "budget_tenant", "budget_dest"
+	t0 := time.Now().Truncate(time.Second).Add(-10 * time.Minute)
+	entries := make([]*models.LogEntry, 0, n)
+	for i := range n {
+		id := fmt.Sprintf("budget_evt_%02d", i)
+		data := json.RawMessage(`"` + strings.Repeat(string(rune('a'+i)), entrySize) + `"`)
+		entries = append(entries, &models.LogEntry{
+			Event: testutil.EventFactory.AnyPointer(
+				testutil.EventFactory.WithID(id),
+				testutil.EventFactory.WithTenantID(tenantID),
+				testutil.EventFactory.WithDestinationID(destID),
+				testutil.EventFactory.WithTime(t0),
+				testutil.EventFactory.WithData(data),
+			),
+			Attempt: testutil.AttemptFactory.AnyPointer(
+				testutil.AttemptFactory.WithID("att_"+id),
+				testutil.AttemptFactory.WithTenantID(tenantID),
+				testutil.AttemptFactory.WithEventID(id),
+				testutil.AttemptFactory.WithDestinationID(destID),
+				testutil.AttemptFactory.WithStatus("success"),
+				testutil.AttemptFactory.WithTime(t0),
+			),
+		})
+	}
+
+	// Warm up connections and pools so they are not counted.
+	require.NoError(t, store.InsertMany(ctx, entries))
+
+	var insertErr error
+	res := testing.Benchmark(func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if err := store.InsertMany(ctx, entries); err != nil {
+				insertErr = err
+			}
+		}
+	})
+	require.NoError(t, insertErr)
+	perInsert := uint64(res.AllocedBytesPerOp())
+
+	// string(e.Data) copies the payload once per table (~2x the batch). Without
+	// block flushes the driver's doubling column buffers add roughly 9x more;
+	// with them the total stays near 2x.
+	batchBytes := uint64(n) * entrySize
+	t.Logf("allocated per InsertMany: %d bytes (%.2fx the %d byte batch), N=%d", perInsert, float64(perInsert)/float64(batchBytes), batchBytes, res.N)
+	assert.Less(t, perInsert, 6*batchBytes, "InsertMany allocates too much client-side; are the block flushes still in place?")
 }
