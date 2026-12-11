@@ -60,6 +60,12 @@ Any failed delivery attempt can be manually retried via the [Retry API](/docs/ou
 
 If a destination is disabled — through the API, tenant portal, or automatically due to a [failure threshold](/docs/outpost/features/operator-events) — events published to that tenant will not be delivered to it. Disabled destinations cannot be retried until re-enabled.
 
+## Deleted Destinations
+
+Deleting a destination is final. Events still queued for it are dropped: they are not delivered, not logged, and can't be retried.
+
+After the delete, the destination's own endpoints and retries to it return `404`, and it no longer appears in the destinations list or the tenant portal. Its past events and attempts stay readable through the API, see [Delivery Attempts](#delivery-attempts).
+
 ## Delivery Attempts
 
 Each delivery attempt records:
