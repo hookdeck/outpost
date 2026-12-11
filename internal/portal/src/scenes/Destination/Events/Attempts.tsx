@@ -25,6 +25,14 @@ import {
 } from "react-router-dom";
 import CONFIGS from "../../../config";
 import AttemptDetails from "./AttemptDetails";
+import EventIdSearch from "./EventIdSearch";
+import EventFilterEmptyState from "./EventFilterEmptyState";
+import {
+  ALL_TIME_RANGE,
+  DEFAULT_TIME_RANGE,
+  TIME_RANGES,
+  type TimeRange,
+} from "./timeRanges";
 
 interface AttemptsProps {
   destination: any;
@@ -35,32 +43,19 @@ const Attempts: React.FC<AttemptsProps> = ({
   destination,
   navigateAttempt,
 }) => {
-  const [timeRange, setTimeRange] = useState("24h");
+  const [timeRange, setTimeRange] = useState<TimeRange>(DEFAULT_TIME_RANGE);
   const { attempt_id: attemptId } = useParams<{ attempt_id: string }>();
-  const { status, topics, pagination, urlSearchParams } = useAttemptFilter();
+  const { status, topics, eventId, pagination, urlSearchParams } =
+    useAttemptFilter();
 
   const queryUrl = useMemo(() => {
     const searchParams = new URLSearchParams(urlSearchParams);
 
-    const now = new Date();
-    switch (timeRange) {
-      case "7d":
-        searchParams.set(
-          "time[gte]",
-          new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString(),
-        );
-        break;
-      case "30d":
-        searchParams.set(
-          "time[gte]",
-          new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString(),
-        );
-        break;
-      default: // 24h
-        searchParams.set(
-          "time[gte]",
-          new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString(),
-        );
+    if (timeRange.hours !== null) {
+      searchParams.set(
+        "time[gte]",
+        new Date(Date.now() - timeRange.hours * 60 * 60 * 1000).toISOString(),
+      );
     }
 
     if (!searchParams.has("limit")) {
@@ -81,6 +76,26 @@ const Attempts: React.FC<AttemptsProps> = ({
   });
 
   const topicsList = CONFIGS.TOPICS.split(",");
+
+  const selectTimeRange = (range: TimeRange) => {
+    setTimeRange(range);
+    pagination.clear();
+  };
+
+  const showEventFilterEmptyState =
+    !!eventId.value && attemptsList?.models.length === 0;
+  const showTimeRangeHint = !!eventId.value && timeRange.hours !== null;
+
+  // The drawer shows the attempt ID and leaves no room for both ID columns.
+  const isDetailsOpen = Boolean(attemptId);
+
+  const table_columns = [
+    { header: "Delivered At", width: 160 },
+    { header: "Status", width: 160 },
+    { header: "Topic", width: isDetailsOpen ? undefined : 160 },
+    { header: "Event ID" },
+    isDetailsOpen ? null : { header: "Attempt ID" },
+  ].filter((column) => column !== null);
 
   const table_rows = attemptsList?.models
     ? attemptsList.models.map((attempt) => {
@@ -117,8 +132,15 @@ const Attempts: React.FC<AttemptsProps> = ({
               />
             </span>,
             <span className="mono-s">{event?.topic || "-"}</span>,
-            <span className="mono-s">{attempt.id}</span>,
-          ],
+            <span className="mono-s">
+              <span>{attempt.event_id}</span>
+            </span>,
+            isDetailsOpen ? null : (
+              <span className="mono-s">
+                <span>{attempt.id}</span>
+              </span>
+            ),
+          ].filter((entry) => entry !== null),
           onClick: () => navigateAttempt(`/${attempt.id}`),
         };
       })
@@ -132,40 +154,20 @@ const Attempts: React.FC<AttemptsProps> = ({
           <Badge text={attemptsList?.models.length ?? 0} size="s" />
         </h2>
         <div className="destination-attempts__header-filters">
-          <Dropdown
-            trigger_icon={<CalendarIcon />}
-            trigger={`Last ${timeRange}`}
-          >
-            <div className="dropdown-item">
-              <Checkbox
-                label="Last 24h"
-                checked={timeRange === "24h"}
-                onChange={() => {
-                  setTimeRange("24h");
-                  pagination.clear();
-                }}
-              />
-            </div>
-            <div className="dropdown-item">
-              <Checkbox
-                label="Last 7d"
-                checked={timeRange === "7d"}
-                onChange={() => {
-                  setTimeRange("7d");
-                  pagination.clear();
-                }}
-              />
-            </div>
-            <div className="dropdown-item">
-              <Checkbox
-                label="Last 30d"
-                checked={timeRange === "30d"}
-                onChange={() => {
-                  setTimeRange("30d");
-                  pagination.clear();
-                }}
-              />
-            </div>
+          <div className="destination-attempts__header-search">
+            <EventIdSearch value={eventId.value} onChange={eventId.set} />
+          </div>
+
+          <Dropdown trigger_icon={<CalendarIcon />} trigger={timeRange.label}>
+            {TIME_RANGES.map((range) => (
+              <div key={range.value} className="dropdown-item">
+                <Checkbox
+                  label={range.label}
+                  checked={timeRange.value === range.value}
+                  onChange={() => selectTimeRange(range)}
+                />
+              </div>
+            ))}
           </Dropdown>
 
           <Dropdown
@@ -228,60 +230,66 @@ const Attempts: React.FC<AttemptsProps> = ({
 
       <div
         className={`destination-attempts__table ${
-          attemptId ? "destination-attempts__table--active" : ""
+          isDetailsOpen ? "destination-attempts__table--active" : ""
         }`}
       >
-        <Table
-          columns={[
-            {
-              header: "Delivered At",
-              width: 160,
-            },
-            {
-              header: "Status",
-              width: 160,
-            },
-            {
-              header: "Topic",
-            },
-            {
-              header: "Attempt ID",
-            },
-          ]}
-          rows={table_rows}
-          footer={
-            <div className="table__footer">
-              <div>
-                <span className="subtitle-s">
-                  {attemptsList?.models.length ?? 0} attempts
-                </span>
-              </div>
+        {showEventFilterEmptyState ? (
+          <EventFilterEmptyState
+            timeRange={timeRange}
+            status={status.value}
+            hasTopics={topics.value.length > 0}
+            onSelectTimeRange={selectTimeRange}
+          />
+        ) : (
+          <Table
+            columns={table_columns}
+            rows={table_rows}
+            footer={
+              <div className="table__footer">
+                <div>
+                  <span className="subtitle-s">
+                    {attemptsList?.models.length ?? 0} attempts
+                  </span>
+                  {showTimeRangeHint && (
+                    <span className="body-s muted destination-attempts__range-hint">
+                      in {timeRange.description} ·{" "}
+                      <button
+                        type="button"
+                        className="destination-attempts__range-hint-action"
+                        onClick={() => selectTimeRange(ALL_TIME_RANGE)}
+                      >
+                        Search all time
+                      </button>
+                    </span>
+                  )}
+                </div>
 
-              <nav>
-                <Button
-                  icon
-                  iconLabel="Previous"
-                  disabled={!attemptsList?.pagination?.prev}
-                  onClick={() =>
-                    pagination.prev(attemptsList?.pagination?.prev || "")
-                  }
-                >
-                  <PreviousIcon />
-                </Button>
-                <Button
-                  icon
-                  iconLabel="Next"
-                  disabled={!attemptsList?.pagination?.next}
-                  onClick={() =>
-                    pagination.next(attemptsList?.pagination?.next || "")
-                  }
-                >
-                  <NextIcon />
-                </Button>
-              </nav>
-            </div>
-          }
-        />
+                <nav>
+                  <Button
+                    icon
+                    iconLabel="Previous"
+                    disabled={!attemptsList?.pagination?.prev}
+                    onClick={() =>
+                      pagination.prev(attemptsList?.pagination?.prev || "")
+                    }
+                  >
+                    <PreviousIcon />
+                  </Button>
+                  <Button
+                    icon
+                    iconLabel="Next"
+                    disabled={!attemptsList?.pagination?.next}
+                    onClick={() =>
+                      pagination.next(attemptsList?.pagination?.next || "")
+                    }
+                  >
+                    <NextIcon />
+                  </Button>
+                </nav>
+              </div>
+            }
+          />
+        )}
 
         <Outlet />
       </div>
@@ -313,6 +321,11 @@ const useAttemptFilter = () => {
   const status = {
     value: searchParams.get("status") || "",
     set: (value: string) => handleFilterChange("status", value || null),
+  };
+
+  const eventId = {
+    value: searchParams.get("event_id") || "",
+    set: (value: string) => handleFilterChange("event_id", value || null),
   };
 
   const topics = {
@@ -381,6 +394,7 @@ const useAttemptFilter = () => {
   return {
     status,
     topics,
+    eventId,
     pagination,
     urlSearchParams,
   };

@@ -1648,6 +1648,34 @@ func TestAPI_Attempts(t *testing.T) {
 				assert.Len(t, result.Models, 1)
 			})
 
+			t.Run("jwt with event_id filter returns only that event's attempts", func(t *testing.T) {
+				// The portal's "Filter by event ID" sends this request.
+				h := newAPITest(t)
+				h.tenantStore.UpsertTenant(t.Context(), tf.Any(tf.WithID("t1")))
+				h.tenantStore.CreateDestination(t.Context(), df.Any(df.WithID("d1"), df.WithTenantID("t1")))
+
+				now := time.Now()
+				e1 := ef.AnyPointer(ef.WithID("e1"), ef.WithTenantID("t1"), ef.WithDestinationID("d1"))
+				e2 := ef.AnyPointer(ef.WithID("e2"), ef.WithTenantID("t1"), ef.WithDestinationID("d1"))
+				require.NoError(t, h.logStore.InsertMany(t.Context(), []*models.LogEntry{
+					{Event: e1, Attempt: attemptForEvent(e1, af.WithID("a1"), af.WithStatus("failed"), af.WithTime(now.Add(-time.Minute)))},
+					{Event: e1, Attempt: attemptForEvent(e1, af.WithID("a2"), af.WithStatus("success"), af.WithTime(now))},
+					{Event: e2, Attempt: attemptForEvent(e2, af.WithID("a3"), af.WithTime(now))},
+				}))
+
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/t1/destinations/d1/attempts?event_id=e1", nil)
+				resp := h.do(h.withJWT(req, "t1"))
+
+				require.Equal(t, http.StatusOK, resp.Code)
+
+				var result apirouter.AttemptPaginatedResult
+				require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &result))
+				require.Len(t, result.Models, 2)
+				for _, a := range result.Models {
+					assert.Equal(t, "e1", a.EventID)
+				}
+			})
+
 			t.Run("jwt other tenant returns 403", func(t *testing.T) {
 				h := newAPITest(t)
 				h.tenantStore.UpsertTenant(t.Context(), tf.Any(tf.WithID("t1")))

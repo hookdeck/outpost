@@ -1,6 +1,7 @@
-import { useParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
 import Button from "../../../common/Button/Button";
-import { CloseIcon } from "../../../common/Icons";
+import { CloseIcon, FilterIcon } from "../../../common/Icons";
+import Tooltip from "../../../common/Tooltip/Tooltip";
 import useSWR from "swr";
 import type { Attempt, EventFull } from "../../../typings/Event";
 import Badge from "../../../common/Badge/Badge";
@@ -14,6 +15,17 @@ const AttemptDetails = ({
   navigateAttempt: (path: string, params?: any) => void;
 }) => {
   const { attempt_id: attemptId, destination_id: destinationId } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const filterByEvent = (eventId: string) => {
+    setSearchParams((prev) => {
+      const params = new URLSearchParams(prev);
+      params.delete("next");
+      params.delete("prev");
+      params.set("event_id", eventId);
+      return params;
+    });
+  };
 
   const { data: attempt } = useSWR<Attempt>(
     `destinations/${destinationId}/attempts/${attemptId}?include[]=event.data&include[]=response_data`,
@@ -112,6 +124,20 @@ const AttemptDetails = ({
                   <dd className="mono-s id-field">
                     <span>{event.id}</span>
                     <CopyButton value={event.id} />
+                    {searchParams.get("event_id") !== event.id && (
+                      <Tooltip
+                        content="Show all deliveries for this event"
+                        align="end"
+                      >
+                        <button
+                          onClick={() => filterByEvent(event.id)}
+                          className="unstyled-button"
+                          aria-label="Filter deliveries by this event ID"
+                        >
+                          <FilterIcon />
+                        </button>
+                      </Tooltip>
+                    )}
                   </dd>
                 </div>
               )}
