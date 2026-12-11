@@ -252,3 +252,48 @@ func TestRabbitMQDestination_ComputeTarget(t *testing.T) {
 	})
 
 }
+
+func TestRabbitMQDestination_PreprocessRejectsInvalidServerURL(t *testing.T) {
+	t.Parallel()
+	provider, err := destrabbitmq.New(testutil.Registry.MetadataLoader(), nil)
+	require.NoError(t, err)
+
+	for _, serverURL := range []string{"localhost:abc", "local%zzhost:5672"} {
+		t.Run(serverURL, func(t *testing.T) {
+			t.Parallel()
+			dest := testutil.DestinationFactory.Any(
+				testutil.DestinationFactory.WithType("rabbitmq"),
+				testutil.DestinationFactory.WithConfig(map[string]string{
+					"server_url": serverURL,
+					"exchange":   "test-exchange",
+				}),
+				testutil.DestinationFactory.WithCredentials(map[string]string{
+					"username": "guest",
+					"password": "p@ss-secret",
+				}),
+			)
+			err := provider.Preprocess(&dest, nil, &destregistry.PreprocessDestinationOpts{})
+			var validationErr *destregistry.ErrDestinationValidation
+			require.ErrorAs(t, err, &validationErr)
+			assert.Equal(t, "config.server_url", validationErr.Errors[0].Field)
+			assert.Equal(t, "invalid", validationErr.Errors[0].Type)
+			assert.NotContains(t, err.Error(), "secret")
+		})
+	}
+
+	t.Run("accepts reserved characters in credentials and a vhost", func(t *testing.T) {
+		t.Parallel()
+		dest := testutil.DestinationFactory.Any(
+			testutil.DestinationFactory.WithType("rabbitmq"),
+			testutil.DestinationFactory.WithConfig(map[string]string{
+				"server_url": "localhost:5672/my-vhost",
+				"exchange":   "test-exchange",
+			}),
+			testutil.DestinationFactory.WithCredentials(map[string]string{
+				"username": "us@er",
+				"password": "p%zz/a#ss:w?rd",
+			}),
+		)
+		assert.NoError(t, provider.Preprocess(&dest, nil, &destregistry.PreprocessDestinationOpts{}))
+	})
+}
