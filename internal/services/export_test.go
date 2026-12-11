@@ -6,3 +6,5 @@ var (
 )
 
 var NewDestinationDisabler = newDestinationDisabler
+
+var DeliveryClaimTimeout = deliveryClaimTimeout
