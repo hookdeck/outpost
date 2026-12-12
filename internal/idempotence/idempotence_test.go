@@ -580,6 +580,49 @@ func TestIdempotence_DuplicateReturnsWhenRunResolves(t *testing.T) {
 	}
 }
 
+// A duplicate waiting on a run in flight returns as soon as its context is
+// done, so a shutdown does not wait for the run or for the next poll.
+func TestIdempotence_DuplicateReturnsWhenContextIsDone(t *testing.T) {
+	t.Parallel()
+
+	runInBubble(t, "context canceled", func(t *testing.T) {
+		i := newIdempotence(t,
+			idempotence.WithTimeout(15*time.Second),
+			idempotence.WithSuccessfulTTL(24*time.Hour),
+		)
+		key := testutil.RandomString(5)
+
+		var runs atomic.Int64
+		exec := func(context.Context) error {
+			runs.Add(1)
+			time.Sleep(8 * time.Second)
+			return nil
+		}
+
+		firstDone := make(chan struct{})
+		go func() {
+			defer close(firstDone)
+			i.Exec(context.Background(), key, exec) // 1st exec
+		}()
+		time.Sleep(time.Second)
+
+		// Cancel between two polls of the key.
+		const cancelAfter = 500 * time.Millisecond
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		time.AfterFunc(cancelAfter, cancel)
+
+		start := time.Now()
+		err := i.Exec(ctx, key, exec) // 2nd exec
+
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.EqualValues(t, 1, runs.Load(), "should execute once")
+		assert.Equal(t, cancelAfter, time.Since(start), "should return when the context is done")
+
+		<-firstDone
+	})
+}
+
 // Setup:
 // - 1 subscriber, 1 publisher
 // - 1 message, failed twice before success

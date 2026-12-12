@@ -212,8 +212,9 @@ func isProcessing(status string) bool {
 }
 
 // waitForProcessed waits for the run holding the key to resolve, for at most
-// the claim timeout. It returns nil once the key is processed and ErrConflict
-// otherwise, so that the message is retried later.
+// the claim timeout. It returns nil once the key is processed, ctx.Err() if
+// ctx is done first, and ErrConflict otherwise, so that the message is
+// retried later.
 func (i *IdempotenceImpl) waitForProcessed(ctx context.Context, idempotencyKey string) error {
 	deadline := time.Now().Add(i.options.Timeout)
 	for {
@@ -221,7 +222,13 @@ func (i *IdempotenceImpl) waitForProcessed(ctx context.Context, idempotencyKey s
 		if wait <= 0 {
 			return ErrConflict
 		}
-		time.Sleep(min(wait, statusPollInterval))
+		timer := time.NewTimer(min(wait, statusPollInterval))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
 		status, err := i.getIdempotencyStatus(ctx, idempotencyKey)
 		if err != nil {
 			if err == redis.Nil {
