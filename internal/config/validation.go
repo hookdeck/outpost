@@ -3,9 +3,11 @@ package config
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/hookdeck/outpost/internal/netguard"
 	"github.com/hookdeck/outpost/internal/proxychain"
@@ -271,7 +273,12 @@ func (c *Config) validateRetryConfiguration() error {
 	if c.LogWriteRetrySeconds < 0 {
 		return fmt.Errorf("config validation error: log_write_retry_seconds must not be negative, got %d", c.LogWriteRetrySeconds)
 	}
-
+	if int64(c.LogWriteRetrySeconds) > math.MaxInt64/int64(time.Second) {
+		return fmt.Errorf("config validation error: log_write_retry_seconds exceeds maximum duration")
+	}
+	if c.LogWriteRetrySeconds > 0 && c.LogBatchSize <= 0 {
+		return fmt.Errorf("config validation error: log_batch_size must be positive when log write retries are enabled")
+	}
 	if c.RetryMaxReceiveCount < 1 {
 		return fmt.Errorf("config validation error: retry_max_receive_count must be at least 1, got %d", c.RetryMaxReceiveCount)
 	}

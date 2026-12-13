@@ -3,6 +3,7 @@ package logmq_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -12,6 +13,7 @@ import (
 	"github.com/hookdeck/outpost/internal/models"
 	"github.com/hookdeck/outpost/internal/mqs"
 	"github.com/hookdeck/outpost/internal/util/testutil"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -100,8 +102,7 @@ func TestBatchProcessor_WriteRetry_RecoversWithoutNack(t *testing.T) {
 	})
 }
 
-// An outage longer than the window nacks once, after the last try that could
-// start inside it.
+// An outage longer than the window nacks once, after a final try at the deadline.
 func TestBatchProcessor_WriteRetry_GivesUpAfterWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := &outageLogStore{down: true}
@@ -116,9 +117,9 @@ func TestBatchProcessor_WriteRetry_GivesUpAfterWindow(t *testing.T) {
 
 		assert.True(t, mock.nacked.Load(), "an outage longer than the window nacks")
 		assert.False(t, mock.acked.Load())
-		// Tries at 0s, 1s, 3s and 7s; the next would wait 8s, past the 10s window.
+		// The 8s wait is shortened to reach the 10s boundary.
 		gaps, _ := store.snapshot()
-		assert.Equal(t, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}, gaps)
+		assert.Equal(t, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 3 * time.Second}, gaps)
 	})
 }
 
@@ -138,7 +139,7 @@ func TestBatchProcessor_WriteRetry_BackoffCapped(t *testing.T) {
 		assert.True(t, mock.nacked.Load())
 		gaps, _ := store.snapshot()
 		// 1+2+4+8+16 = 31s, then 30s steps while the next try starts by 180s.
-		want := []time.Duration{1, 2, 4, 8, 16, 30, 30, 30, 30}
+		want := []time.Duration{1, 2, 4, 8, 16, 30, 30, 30, 30, 29}
 		require.Len(t, gaps, len(want))
 		for i, w := range want {
 			assert.Equal(t, w*time.Second, gaps[i], "gap %d", i)
@@ -261,5 +262,85 @@ func TestBatchProcessor_WriteRetry_StopRetryingUnblocksAdd(t *testing.T) {
 		assert.True(t, second.nacked.Load(), "a later failing batch is nacked on its first try")
 		assert.False(t, first.acked.Load())
 		assert.False(t, second.acked.Load())
+	})
+}
+
+func TestBatchProcessor_WriteRetry_RecoversInLastBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &outageLogStore{down: true}
+		bp := newRetryProcessor(t, store, 300*time.Second)
+		defer shutdownBounded(t, bp)
+		mock, msg := newValidMessage()
+		require.NoError(t, bp.Add(context.Background(), msg))
+		time.Sleep(299 * time.Second)
+		synctest.Wait()
+		require.False(t, mock.nacked.Load())
+		store.recover()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		assert.True(t, mock.acked.Load())
+		assert.False(t, mock.nacked.Load())
+	})
+}
+
+type insertFunc func(context.Context, []*models.LogEntry) error
+
+func (f insertFunc) InsertMany(ctx context.Context, entries []*models.LogEntry) error {
+	return f(ctx, entries)
+}
+
+func TestBatchProcessor_WriteRetry_SQLState(t *testing.T) {
+	for _, code := range []string{"22021", "08006", "40P01"} {
+		t.Run(code, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				store := insertFunc(func(context.Context, []*models.LogEntry) error {
+					calls++
+					if calls == 1 {
+						return fmt.Errorf("insert attempts failed: %w", &pgconn.PgError{Code: code})
+					}
+					return nil
+				})
+				bp := newRetryProcessor(t, store, time.Second)
+				defer shutdownBounded(t, bp)
+				mock, msg := newValidMessage()
+				require.NoError(t, bp.Add(context.Background(), msg))
+				synctest.Wait()
+				if code == "22021" {
+					assert.True(t, mock.nacked.Load(), "invalid encoding must not hold the batcher")
+					assert.Equal(t, 1, calls)
+					return
+				}
+				time.Sleep(time.Second)
+				synctest.Wait()
+				assert.True(t, mock.acked.Load())
+				assert.Equal(t, 2, calls)
+			})
+		})
+	}
+}
+
+func TestBatchProcessor_WriteRetry_StopDuringInsert(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		store := insertFunc(func(ctx context.Context, _ []*models.LogEntry) error {
+			calls++
+			if calls == 1 {
+				return errLogStoreDown
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		bp := newRetryProcessor(t, store, time.Minute)
+		defer shutdownBounded(t, bp)
+		mock, msg := newValidMessage()
+		require.NoError(t, bp.Add(context.Background(), msg))
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		require.Equal(t, 2, calls)
+		bp.StopRetrying()
+		synctest.Wait()
+		assert.True(t, mock.nacked.Load(), "shutdown must interrupt an in-progress retry")
+		assert.False(t, mock.acked.Load())
 	})
 }

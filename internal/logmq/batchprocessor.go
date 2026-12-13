@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -116,16 +117,11 @@ type BatchProcessorConfig struct {
 	// brief log store outage costs the queue no redeliveries. Zero nacks on
 	// the first failure.
 	//
-	// Every message in the batch stays unacknowledged for up to this long plus
-	// one write timeout, so keep it below the log queue's visibility timeout,
-	// ack deadline or lock duration (60s by default on SQS, GCP Pub/Sub,
-	// Azure Service Bus and NATS), or RabbitMQ's consumer_timeout.
+	// Every message in the batch stays unacknowledged meanwhile: allow room
+	// in the broker timeout for buffering, the batch ahead, and both the
+	// initial and final write timeouts (60s by default on SQS, GCP Pub/Sub,
+	// Azure Service Bus and NATS; RabbitMQ's consumer_timeout is 30 min).
 	WriteRetryWindow time.Duration
-	// WriteRetryInitialDelay and WriteRetryMaxDelay are test-only overrides
-	// for the backoff between write retries; zero means the defaults (1s,
-	// doubling up to 30s).
-	WriteRetryInitialDelay time.Duration
-	WriteRetryMaxDelay     time.Duration
 }
 
 // BatchProcessor batches log entries and writes them to the log store, then
@@ -145,11 +141,12 @@ type BatchProcessor struct {
 	alerts      AlertPipeline
 	batcher     *batcher.Batcher[*mqs.Message]
 	emitTimeout time.Duration
-	// writeRetryWindow, writeRetryInitialDelay and writeRetryMaxDelay bound
-	// the retries of a failed log store write; see BatchProcessorConfig.
-	writeRetryWindow       time.Duration
-	writeRetryInitialDelay time.Duration
-	writeRetryMaxDelay     time.Duration
+
+	writeRetryWindow time.Duration
+	// Shutdown interrupts backoff and in-progress retries. Initial writes,
+	// including the final flush, still use ctx so they can drain normally.
+	retryCtx  context.Context
+	stopRetry context.CancelFunc
 	// alertsEnabled and emitsAttemptEvents are derived once from the pipeline's
 	// static config. alertsEnabled=false skips the replay gate on the failed
 	// path (nothing to protect); both false skips per-entry work entirely.
@@ -159,10 +156,6 @@ type BatchProcessor struct {
 	// bounded by emitTimeout, so the wait is bounded too.
 	inflight     sync.WaitGroup
 	shutdownOnce sync.Once
-	// stopRetry is closed by StopRetrying: no failed write is retried after
-	// it, and a wait between retries ends at once.
-	stopRetry     chan struct{}
-	stopRetryOnce sync.Once
 }
 
 // NewBatchProcessor creates a new batch processor for log entries.
@@ -186,16 +179,7 @@ func NewBatchProcessor(ctx context.Context, logger *logging.Logger, logStore Log
 	if bp.emitTimeout <= 0 {
 		bp.emitTimeout = emitTimeout
 	}
-	bp.stopRetry = make(chan struct{})
-	bp.writeRetryWindow = max(cfg.WriteRetryWindow, 0)
-	bp.writeRetryInitialDelay = cfg.WriteRetryInitialDelay
-	if bp.writeRetryInitialDelay <= 0 {
-		bp.writeRetryInitialDelay = writeRetryInitialDelay
-	}
-	bp.writeRetryMaxDelay = cfg.WriteRetryMaxDelay
-	if bp.writeRetryMaxDelay <= 0 {
-		bp.writeRetryMaxDelay = writeRetryMaxDelay
-	}
+	bp.writeRetryWindow = cfg.WriteRetryWindow
 	bp.alertsEnabled = alerts.Evaluator.SignalsEnabled()
 	bp.emitsAttemptEvents = alerts.Emitter.Enabled(opevents.TopicAttemptSuccess) ||
 		alerts.Emitter.Enabled(opevents.TopicAttemptFailed)
@@ -206,11 +190,12 @@ func NewBatchProcessor(ctx context.Context, logger *logging.Logger, logStore Log
 		MaxItems:    max(cfg.ItemCountThreshold, 0), // negative: no count limit, as before
 		MaxWait:     cfg.DelayThreshold,
 		MaxInFlight: 1,
-	}, func(flushCtx context.Context, msgs []*mqs.Message) { bp.processBatch(flushCtx, msgs) })
+	}, func(_ context.Context, msgs []*mqs.Message) { bp.processBatch(msgs) })
 	if err != nil {
 		return nil, err
 	}
 
+	bp.retryCtx, bp.stopRetry = context.WithCancel(ctx)
 	bp.batcher = b
 	return bp, nil
 }
@@ -227,7 +212,7 @@ func (bp *BatchProcessor) Add(ctx context.Context, msg *mqs.Message) error {
 // up to the retry window otherwise; Shutdown itself runs only after the
 // consumers have stopped. Idempotent.
 func (bp *BatchProcessor) StopRetrying() {
-	bp.stopRetryOnce.Do(func() { close(bp.stopRetry) })
+	bp.stopRetry()
 }
 
 // Shutdown gracefully shuts down the batch processor: the batcher first
@@ -243,9 +228,8 @@ func (bp *BatchProcessor) Shutdown() {
 	})
 }
 
-// processBatch processes a batch of messages. flushCtx is canceled when the
-// batcher closes; it only cuts short the wait between write retries.
-func (bp *BatchProcessor) processBatch(flushCtx context.Context, msgs []*mqs.Message) {
+// processBatch processes a batch of messages.
+func (bp *BatchProcessor) processBatch(msgs []*mqs.Message) {
 	logger := bp.logger.Ctx(bp.ctx)
 	logger.Debug("processing batch", zap.Int("message_count", len(msgs)))
 
@@ -316,7 +300,7 @@ func (bp *BatchProcessor) processBatch(flushCtx context.Context, msgs []*mqs.Mes
 	}
 
 	insertStart := time.Now()
-	tries, err := bp.insertWithRetry(flushCtx, entries)
+	tries, err := bp.insertWithRetry(entries)
 	if err != nil {
 		logger.Error("failed to insert log entries",
 			zap.Error(err),
@@ -363,24 +347,20 @@ func (bp *BatchProcessor) processBatch(flushCtx context.Context, msgs []*mqs.Mes
 	}
 }
 
-// insertWithRetry writes entries to the log store. A failed write is retried
-// with exponential backoff while the next try can start inside
-// writeRetryWindow, measured from the first failure, so a log store that is
-// briefly unavailable (a restart, a failover) does not spend the messages'
-// redeliveries in milliseconds and dead-letter them. It gives up early when
-// the processor's context ends or the batcher closes (shutdown). It returns
-// the number of writes tried and the last error.
-func (bp *BatchProcessor) insertWithRetry(flushCtx context.Context, entries []*models.LogEntry) (int, error) {
-	logger := bp.logger.Ctx(bp.ctx)
-	delay := bp.writeRetryInitialDelay
+// insertWithRetry starts the retry window at the first failure. Shorten
+// the final wait to try once at the window boundary, even for a 1s window.
+// Each write has its own timeout. The first write drains during shutdown.
+func (bp *BatchProcessor) insertWithRetry(entries []*models.LogEntry) (int, error) {
+	ctx := bp.ctx
+	delay := writeRetryInitialDelay
 	var firstFailure time.Time
 	for tries := 1; ; tries++ {
-		insertCtx, cancel := context.WithTimeout(bp.ctx, insertTimeout)
+		insertCtx, cancel := context.WithTimeout(ctx, insertTimeout)
 		err := bp.logStore.InsertMany(insertCtx, entries)
 		cancel()
 		if err == nil {
 			if tries > 1 {
-				logger.Info("log store write succeeded after retry",
+				bp.logger.Ctx(bp.ctx).Info("log store write succeeded after retry",
 					zap.Int("tries", tries),
 					zap.Int("entry_count", len(entries)),
 					zap.Int64("retry_duration_ms", time.Since(firstFailure).Milliseconds()))
@@ -390,34 +370,34 @@ func (bp *BatchProcessor) insertWithRetry(flushCtx context.Context, entries []*m
 		if tries == 1 {
 			firstFailure = time.Now()
 		}
-		if bp.writeRetryWindow <= 0 || time.Since(firstFailure)+delay > bp.writeRetryWindow {
+		remaining := bp.writeRetryWindow - time.Since(firstFailure)
+		if remaining <= 0 || bp.retryCtx.Err() != nil {
 			return tries, err
 		}
-		select {
-		case <-bp.stopRetry:
+		// Postgres data exceptions (e.g. invalid encoding) will recur with
+		// identical input. Use normal broker handling without stalling all
+		// later batches. Unknown, connection and transaction errors retry.
+		var state interface{ SQLState() string }
+		if errors.As(err, &state) && strings.HasPrefix(state.SQLState(), "22") {
 			return tries, err
-		default:
 		}
 
-		logger.Warn("log store write failed, retrying",
+		wait := min(delay, remaining)
+		bp.logger.Ctx(bp.ctx).Warn("log store write failed, retrying",
 			zap.Error(err),
 			zap.Int("tries", tries),
 			zap.Int("entry_count", len(entries)),
-			zap.Duration("retry_in", delay))
-		timer := time.NewTimer(delay)
+			zap.Duration("retry_in", wait))
+		ctx = bp.retryCtx
 		select {
-		case <-timer.C:
-		case <-flushCtx.Done():
-			timer.Stop()
-			return tries, err
-		case <-bp.ctx.Done():
-			timer.Stop()
-			return tries, err
-		case <-bp.stopRetry:
-			timer.Stop()
+		case <-time.After(wait):
+			if ctx.Err() != nil {
+				return tries, err
+			}
+		case <-ctx.Done():
 			return tries, err
 		}
-		delay = min(delay*2, bp.writeRetryMaxDelay)
+		delay = min(delay*2, writeRetryMaxDelay)
 	}
 }
 

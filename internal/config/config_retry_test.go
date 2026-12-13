@@ -45,6 +45,12 @@ func TestRetryMaxConcurrency(t *testing.T) {
 	}
 }
 
+func TestLogWriteRetrySeconds(t *testing.T) {
+	assert.Zero(t, parseConfig(t, nil, "").LogWriteRetrySeconds)
+	assert.Equal(t, 300, parseConfig(t, map[string]string{"LOG_WRITE_RETRY_SECONDS": "300"}, "").LogWriteRetrySeconds)
+	assert.Equal(t, 7, parseConfig(t, nil, "log_write_retry_seconds: 7\n").LogWriteRetrySeconds)
+}
+
 func TestRetryMaxReceiveCount(t *testing.T) {
 	tests := []struct {
 		name string
@@ -289,6 +295,21 @@ func TestRetryConfigurationValidation(t *testing.T) {
 			name:    "negative retry_max_concurrency rejected",
 			yaml:    "retry_max_concurrency: -1\n",
 			wantErr: "retry_max_concurrency must not be negative",
+		},
+		{
+			name:    "negative log write window",
+			yaml:    "log_write_retry_seconds: -1\n",
+			wantErr: "log_write_retry_seconds must not be negative",
+		},
+		{
+			name:    "log write window overflows duration",
+			yaml:    "log_write_retry_seconds: 9223372037\n",
+			wantErr: "log_write_retry_seconds exceeds maximum duration",
+		},
+		{
+			name:    "unbounded log buffer during retries",
+			yaml:    "log_write_retry_seconds: 300\nlog_batch_size: 0\n",
+			wantErr: "log_batch_size must be positive",
 		},
 		{
 			name:    "zero retry_max_receive_count rejected",
