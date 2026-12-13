@@ -327,6 +327,17 @@ func newSupervisedConsumerWorker(
 	return w, registerOpts
 }
 
+// deliveryClaimMargin is what a delivery's idempotency claim keeps beyond the
+// delivery timeout, for scheduling the retry and publishing the log entry.
+const deliveryClaimMargin = 10 * time.Second
+
+// deliveryClaimTimeout is how long a delivery holds its idempotency claim. The
+// claim has to outlast the delivery: once it expires, a duplicate of the task
+// is delivered even if the first one is still in flight.
+func deliveryClaimTimeout(cfg *config.Config) time.Duration {
+	return time.Duration(cfg.DeliveryTimeoutSeconds)*time.Second + deliveryClaimMargin
+}
+
 // BuildDeliveryWorker creates and registers the delivery worker.
 func (b *ServiceBuilder) BuildDeliveryWorker(baseRouter *gin.Engine) error {
 	b.logger.Debug("building delivery service worker")
@@ -369,7 +380,7 @@ func (b *ServiceBuilder) BuildDeliveryWorker(baseRouter *gin.Engine) error {
 
 	// Initialize delivery idempotence
 	deliveryIdempotence := idempotence.New(svc.redisClient,
-		idempotence.WithTimeout(5*time.Second),
+		idempotence.WithTimeout(deliveryClaimTimeout(b.cfg)),
 		idempotence.WithSuccessfulTTL(time.Duration(b.cfg.DeliveryIdempotencyKeyTTL)*time.Second),
 		idempotence.WithDeploymentID(b.cfg.DeploymentID),
 	)
