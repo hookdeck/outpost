@@ -180,6 +180,8 @@ func NewBatchProcessor(ctx context.Context, logger *logging.Logger, logStore Log
 		bp.emitTimeout = emitTimeout
 	}
 	bp.writeRetryWindow = cfg.WriteRetryWindow
+	// Set up before the batcher starts its goroutine, which reads retryCtx.
+	bp.retryCtx, bp.stopRetry = context.WithCancel(ctx)
 	bp.alertsEnabled = alerts.Evaluator.SignalsEnabled()
 	bp.emitsAttemptEvents = alerts.Emitter.Enabled(opevents.TopicAttemptSuccess) ||
 		alerts.Emitter.Enabled(opevents.TopicAttemptFailed)
@@ -192,10 +194,10 @@ func NewBatchProcessor(ctx context.Context, logger *logging.Logger, logStore Log
 		MaxInFlight: 1,
 	}, func(_ context.Context, msgs []*mqs.Message) { bp.processBatch(msgs) })
 	if err != nil {
+		bp.stopRetry()
 		return nil, err
 	}
 
-	bp.retryCtx, bp.stopRetry = context.WithCancel(ctx)
 	bp.batcher = b
 	return bp, nil
 }
