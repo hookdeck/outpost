@@ -75,7 +75,7 @@ func TestMCPSubscribeRefreshDeliveryStatus(t *testing.T) {
 	// after its CreatedAt, which the handler sets from the real clock.
 	base := time.Now().Truncate(time.Second).Add(time.Hour)
 	at := func(minutes int) time.Time { return base.Add(time.Duration(minutes) * time.Minute) }
-	stamp := func(minutes int) string { return at(minutes).Format(time.RFC3339) }
+	stamp := func(minutes int) string { return at(minutes).UTC().Format(time.RFC3339) }
 
 	t.Run("a healthy subscription reports lastError null and the last delivery", func(t *testing.T) {
 		h := newSubscribeTest(t, &stubVerifier{})
