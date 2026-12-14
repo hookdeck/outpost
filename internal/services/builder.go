@@ -47,6 +47,18 @@ type ServiceBuilder struct {
 	// mcpNet is the MCP callback network stack, shared by the services of
 	// the process; nil until built, and while MCP is disabled.
 	mcpNet *mcpNetwork
+
+	// shutdownHooks run when shutdown begins, before the workers are waited
+	// for; Cleanup runs only after they have stopped.
+	shutdownHooks []func()
+}
+
+// BeginShutdown runs the hooks that must act before the workers are waited
+// for, such as ending log write retries that would otherwise hold a consumer.
+func (b *ServiceBuilder) BeginShutdown() {
+	for _, hook := range b.shutdownHooks {
+		hook()
+	}
 }
 
 // serviceInstance represents a single service with its cleanup functions and common dependencies
@@ -512,6 +524,7 @@ func (b *ServiceBuilder) BuildLogWorker(baseRouter *gin.Engine) error {
 	}, logmq.BatchProcessorConfig{
 		ItemCountThreshold: batcherCfg.ItemCountThreshold,
 		DelayThreshold:     batcherCfg.DelayThreshold,
+		WriteRetryWindow:   time.Duration(b.cfg.LogWriteRetrySeconds) * time.Second,
 	})
 	if err != nil {
 		b.logger.Error("failed to create batcher", zap.Error(err))
@@ -520,6 +533,7 @@ func (b *ServiceBuilder) BuildLogWorker(baseRouter *gin.Engine) error {
 	svc.cleanupFuncs = append(svc.cleanupFuncs, func(ctx context.Context, logger *logging.LoggerWithCtx) {
 		batchProcessor.Shutdown()
 	})
+	b.shutdownHooks = append(b.shutdownHooks, batchProcessor.StopRetrying)
 
 	// Create log handler with batcher
 	handler := logmq.NewMessageHandler(b.logger, batchProcessor)

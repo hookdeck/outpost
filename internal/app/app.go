@@ -150,6 +150,9 @@ func (a *App) run(ctx context.Context) error {
 	select {
 	case <-termChan:
 		a.logger.Info("shutdown signal received")
+		if a.builder != nil {
+			a.builder.BeginShutdown()
+		}
 		cancel() // Cancel context to trigger graceful shutdown
 		err := <-errChan
 		// context.Canceled is expected during graceful shutdown

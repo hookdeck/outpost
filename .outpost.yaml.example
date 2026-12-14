@@ -83,6 +83,7 @@ log_max_concurrency: 1 # Max number of log messages to process concurrently
 ## Log Batcher
 log_batch_threshold_seconds: 10 # Time to wait before sending a batch of logs (env: LOG_BATCH_THRESHOLD_SECONDS)
 log_batch_size: 1000 # Maximum number of logs to include in a batch (env: LOG_BATCH_SIZE)
+log_write_retry_seconds: 0 # Retry a failed log store write with backoff for up to this long before returning its messages to the queue (env: LOG_WRITE_RETRY_SECONDS)
 
 ## Portal
 portal:

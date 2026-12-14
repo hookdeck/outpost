@@ -109,6 +109,7 @@ type Config struct {
 	// Log batcher configuration
 	LogBatchThresholdSeconds int `yaml:"log_batch_threshold_seconds" env:"LOG_BATCH_THRESHOLD_SECONDS" desc:"Maximum time in seconds to buffer logs before flushing them to storage, if batch size is not reached." required:"N"`
 	LogBatchSize             int `yaml:"log_batch_size" env:"LOG_BATCH_SIZE" desc:"Maximum number of log entries to batch together before writing to storage." required:"N"`
+	LogWriteRetrySeconds     int `yaml:"log_write_retry_seconds" env:"LOG_WRITE_RETRY_SECONDS" desc:"Maximum time in seconds a failed log store write is retried, measured from the first failure, with backoff from 1s doubling up to 30s and a final try at the window boundary, before its messages are returned to the log queue. Requires a positive LOG_BATCH_SIZE. PostgreSQL data exceptions skip retries. Messages stay unacknowledged meanwhile: allow for buffering, a batch ahead and two 30-second writes within RabbitMQ's consumer_timeout, or within the visibility timeout, ack deadline or lock duration on providers that redeliver held messages (AWS SQS, GCP Pub/Sub, Azure Service Bus, NATS; 60s by default). 0 returns them on the first failure. Default: 0" required:"N"`
 
 	DisableTelemetry bool `yaml:"disable_telemetry" env:"DISABLE_TELEMETRY" desc:"Global flag to disable all telemetry (anonymous usage statistics to Hookdeck and error reporting to Sentry). If true, overrides 'telemetry.disabled'." required:"N"`
 
