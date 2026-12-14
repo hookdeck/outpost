@@ -27,9 +27,14 @@ func TestDeliveryErrorCategory(t *testing.T) {
 		{"network_unreachable", ReasonConnectionRefused},
 		{"network_error", ReasonConnectionRefused},
 		{"address_not_allowed", ReasonConnectionRefused},
-		// Not a callback failure, or not a 4xx or 5xx.
-		{"ERR", ""},
-		{"payload_too_large", ""},
+		{"protocol_error", ReasonConnectionRefused},
+		// Every other non-numeric code is a network error class, including
+		// the classifier's "unknown" and any class added later.
+		{"unknown", ReasonConnectionRefused},
+		{"some_new_network_class", ReasonConnectionRefused},
+		// Never sent to the callback, or not a 4xx or 5xx.
+		{CodeLocalFailure, ""},
+		{CodePayloadTooLarge, ""},
 		{"302", ""},
 		{"200", ""},
 		{"399", ""},
