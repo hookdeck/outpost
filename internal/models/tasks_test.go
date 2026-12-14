@@ -81,6 +81,50 @@ func TestLogEntry_ToMessage_FromMessage_PreservesKeyOrder(t *testing.T) {
 	assert.Equal(t, string(rawData), string(restored.Event.Data))
 }
 
+// TestLogEntry_DestinationWireCompat covers a rolling upgrade: an old producer
+// sends the full destination, an old consumer decodes the new slim one.
+func TestLogEntry_DestinationWireCompat(t *testing.T) {
+	t.Parallel()
+
+	t.Run("new consumer reads old message", func(t *testing.T) {
+		t.Parallel()
+		old := `{"event":{"id":"evt_1"},"attempt":{"id":"att_1"},"destination":{"id":"des_1","tenant_id":"tnt_1","type":"webhook","topics":["*"],"config":{"url":"https://example.com"},"credentials":{"secret":"s"},"delivery_metadata":{"k":"v"},"created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z","disabled_at":null}}`
+
+		var entry models.LogEntry
+		require.NoError(t, json.Unmarshal([]byte(old), &entry))
+
+		require.NotNil(t, entry.Destination)
+		assert.Equal(t, "des_1", entry.Destination.ID)
+		assert.Equal(t, "tnt_1", entry.Destination.TenantID)
+		assert.Equal(t, "webhook", entry.Destination.Type)
+		assert.Equal(t, models.Topics{"*"}, entry.Destination.Topics)
+		assert.Equal(t, models.Config{"url": "https://example.com"}, entry.Destination.Config)
+	})
+
+	t.Run("old consumer reads new message", func(t *testing.T) {
+		t.Parallel()
+		dest := testutil.DestinationFactory.Any()
+		body, err := json.Marshal(models.LogEntry{
+			Event:       testutil.EventFactory.AnyPointer(),
+			Attempt:     testutil.AttemptFactory.AnyPointer(),
+			Destination: dest.Info(),
+		})
+		require.NoError(t, err)
+
+		var old struct {
+			Destination *models.Destination `json:"destination"`
+		}
+		require.NoError(t, json.Unmarshal(body, &old))
+
+		require.NotNil(t, old.Destination)
+		assert.Equal(t, dest.ID, old.Destination.ID)
+		assert.Equal(t, dest.TenantID, old.Destination.TenantID)
+		assert.Equal(t, dest.Type, old.Destination.Type)
+		assert.Equal(t, dest.Topics, old.Destination.Topics)
+		assert.Equal(t, dest.Config, old.Destination.Config)
+	})
+}
+
 func TestDeliveryTask_MessageID_NewPerDeliveryAndManualRetry(t *testing.T) {
 	t.Parallel()
 

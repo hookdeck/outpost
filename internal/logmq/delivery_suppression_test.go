@@ -49,7 +49,7 @@ func makeExhaustedEntry(destID, tenantID, eventID, attemptID string, attemptNumb
 		testutil.DestinationFactory.WithID(destID),
 		testutil.DestinationFactory.WithTenantID(tenantID),
 	)
-	return models.LogEntry{Event: &event, Attempt: &attempt, Destination: &dest}
+	return models.LogEntry{Event: &event, Attempt: &attempt, Destination: dest.Info()}
 }
 
 // exhaustedAlertConfig keeps consecutive-failure alerting silent (threshold 100%,

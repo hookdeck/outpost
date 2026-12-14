@@ -2,6 +2,7 @@ package deliverymq_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -1604,4 +1605,46 @@ func TestMessageHandler_RetryID_MultipleDestinations(t *testing.T) {
 	assert.NotEqual(t, retryScheduler.taskIDs[0], retryScheduler.taskIDs[1],
 		"BUG: retry task IDs should be unique per destination, but both are: %s",
 		retryScheduler.taskIDs[0])
+}
+
+func TestMessageHandler_LogEntryOmitsDestinationSecrets(t *testing.T) {
+	t.Parallel()
+
+	tenant := models.Tenant{ID: idgen.String()}
+	destination := testutil.DestinationFactory.Any(
+		testutil.DestinationFactory.WithType("webhook"),
+		testutil.DestinationFactory.WithTenantID(tenant.ID),
+	)
+	destination.Credentials = models.Credentials{"secret": "secret-cred-value-xyz"}
+	destination.DeliveryMetadata = models.DeliveryMetadata{"source": "secret-meta-value-xyz"}
+	event := testutil.EventFactory.Any(
+		testutil.EventFactory.WithTenantID(tenant.ID),
+		testutil.EventFactory.WithDestinationID(destination.ID),
+	)
+
+	logPublisher := newMockLogPublisher(nil)
+	handler := deliverymq.NewMessageHandler(
+		testutil.CreateTestLogger(t),
+		logPublisher,
+		&mockDestinationGetter{dest: &destination},
+		newMockPublisher(nil),
+		testutil.NewMockEventTracer(nil),
+		newMockRetryScheduler(),
+		&backoff.ConstantBackoff{Interval: 1 * time.Second},
+		10,
+		idempotence.New(testutil.CreateTestRedisClient(t), idempotence.WithSuccessfulTTL(24*time.Hour)),
+	)
+
+	mockMsg, msg := newDeliveryMockMessage(models.DeliveryTask{Event: event, DestinationID: destination.ID})
+	require.NoError(t, handler.Handle(context.Background(), msg))
+	require.True(t, mockMsg.acked)
+
+	require.Len(t, logPublisher.entries, 1)
+	require.NotNil(t, logPublisher.entries[0].Destination)
+	assert.Equal(t, destination.ID, logPublisher.entries[0].Destination.ID)
+
+	body, err := json.Marshal(logPublisher.entries[0])
+	require.NoError(t, err)
+	assert.NotContains(t, string(body), "secret-cred-value-xyz")
+	assert.NotContains(t, string(body), "secret-meta-value-xyz")
 }
