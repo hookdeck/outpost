@@ -19,7 +19,9 @@ import (
 	"github.com/hookdeck/outpost/internal/models"
 )
 
-const CodePayloadTooLarge = "payload_too_large"
+// CodePayloadTooLarge is defined in mcpevents, which maps it to no lastError
+// category on a subscription refresh.
+const CodePayloadTooLarge = mcpevents.CodePayloadTooLarge
 
 const maxDrainBytes = 64 << 10
 
