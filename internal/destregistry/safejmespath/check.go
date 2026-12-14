@@ -34,29 +34,46 @@ var ErrNotAccepted = errors.New("template is outside the accepted forms")
 // counted against MaxReferences, the result and every intermediate value are
 // bounded by that many copies of the input plus what the template's literals
 // add, and evaluation time is linear in the input.
-func Check(expression string) (err error) {
+func Check(expression string) error {
+	_, err := check(expression, "")
+	return err
+}
+
+// Template is a compiled template and whether it reads the event data.
+type Template struct {
+	*jmespath.JMESPath
+	ReadsData bool
+}
+
+// Compile is Check followed by jmespath.Compile. dataKey is the field of the
+// input that holds the event data, or "" when the input is the data itself.
+func Compile(expression, dataKey string) (*Template, error) {
+	readsData, err := check(expression, dataKey)
+	if err != nil {
+		return nil, err
+	}
+	compiled, err := jmespath.Compile(expression)
+	if err != nil {
+		return nil, err
+	}
+	return &Template{JMESPath: compiled, ReadsData: readsData}, nil
+}
+
+func check(expression, dataKey string) (readsData bool, err error) {
 	defer func() {
 		if recover() != nil {
-			err = ErrNotAccepted
+			readsData, err = false, ErrNotAccepted
 		}
 	}()
 	root, err := jmespath.NewParser().Parse(expression)
 	if err != nil {
-		return err
+		return false, err
 	}
-	c := checker{}
+	c := checker{dataKey: dataKey}
 	if !c.scalar(astNode{reflect.ValueOf(root)}) || c.refs > MaxReferences {
-		return ErrNotAccepted
+		return false, ErrNotAccepted
 	}
-	return nil
-}
-
-// Compile is Check followed by jmespath.Compile.
-func Compile(expression string) (*jmespath.JMESPath, error) {
-	if err := Check(expression); err != nil {
-		return nil, err
-	}
-	return jmespath.Compile(expression)
+	return c.readsData, nil
 }
 
 // Node type numbers of go-jmespath v0.4.0, which keeps them unexported. A test
@@ -113,7 +130,11 @@ func (n astNode) stringValue() (string, bool) {
 	return v.String(), true
 }
 
-type checker struct{ refs int }
+type checker struct {
+	refs      int
+	dataKey   string
+	readsData bool
+}
 
 // with returns the children of n when n has the given kind and child count.
 func with(n astNode, kind, count int) ([]astNode, bool) {
@@ -128,7 +149,11 @@ func (c *checker) scalar(n astNode) bool {
 	switch n.kind() {
 	case kindField, kindSubexpression, kindIndexExpression:
 		c.refs++
-		return path(n)
+		ok := path(n)
+		if ok && (c.dataKey == "" || firstField(n) == c.dataKey) {
+			c.readsData = true
+		}
+		return ok
 	case kindLiteral:
 		v := n.value()
 		if !v.IsValid() {
@@ -227,4 +252,13 @@ func indexed(n astNode, base func(astNode) bool) bool {
 	}
 	v := kids[1].value()
 	return v.IsValid() && v.Kind() == reflect.Int
+}
+
+// firstField is the field a path starts at.
+func firstField(n astNode) string {
+	for n.kind() != kindField {
+		n = n.children()[0]
+	}
+	name, _ := n.stringValue()
+	return name
 }

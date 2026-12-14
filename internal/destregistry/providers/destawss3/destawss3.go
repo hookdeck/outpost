@@ -18,7 +18,6 @@ import (
 	"github.com/hookdeck/outpost/internal/destregistry/metadata"
 	"github.com/hookdeck/outpost/internal/destregistry/safejmespath"
 	"github.com/hookdeck/outpost/internal/models"
-	"github.com/jmespath/go-jmespath"
 )
 
 // Default template that generates keys with timestamp and event ID
@@ -191,7 +190,7 @@ type AWSS3Publisher struct {
 	*destregistry.BasePublisher
 	client       *s3.Client
 	bucket       string
-	keyTemplate  *jmespath.JMESPath
+	keyTemplate  *safejmespath.Template
 	storageClass string
 }
 
@@ -219,15 +218,6 @@ func parseTimeFields(t time.Time) map[string]interface{} {
 }
 
 func (p *AWSS3Publisher) makeKey(event *models.Event, metadata map[string]string) (string, error) {
-	// Convert event data to map[string]interface{}
-	dataMap, err := event.ParsedData()
-	if err != nil {
-		return "", fmt.Errorf("failed to parse event data: %w", err)
-	}
-	if dataMap == nil {
-		dataMap = make(map[string]interface{})
-	}
-
 	// Convert metadata to map[string]interface{} for JMESPath
 	metadataMap := make(map[string]interface{})
 	for k, v := range metadata {
@@ -236,9 +226,20 @@ func (p *AWSS3Publisher) makeKey(event *models.Event, metadata map[string]string
 
 	// Build the data structure for JMESPath evaluation
 	templateData := map[string]interface{}{
-		"data":     dataMap,
 		"metadata": metadataMap,
 		"time":     parseTimeFields(event.Time),
+	}
+
+	// The data is parsed only when the template reads it.
+	if p.keyTemplate.ReadsData {
+		dataMap, err := event.ParsedData()
+		if err != nil {
+			return "", fmt.Errorf("failed to parse event data: %w", err)
+		}
+		if dataMap == nil {
+			dataMap = make(map[string]interface{})
+		}
+		templateData["data"] = dataMap
 	}
 
 	// Evaluate the JMESPath expression
@@ -373,7 +374,7 @@ func NewAWSS3Publisher(
 	bucket, keyTemplateStr, storageClass string,
 ) *AWSS3Publisher {
 	// Compile the JMESPath expression (we assume it's already validated)
-	tmpl, err := safejmespath.Compile(keyTemplateStr)
+	tmpl, err := safejmespath.Compile(keyTemplateStr, "data")
 	if err != nil {
 		// This should not happen as template is validated in resolveConfig
 		panic(fmt.Sprintf("invalid key template: %v", err))

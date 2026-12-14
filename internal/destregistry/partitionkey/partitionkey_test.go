@@ -130,3 +130,30 @@ func TestNew_Validate(t *testing.T) {
 	_, err = partitionkey.New(`map(&a, data.b)`)
 	assert.Error(t, err)
 }
+
+func TestTemplate_ReadsData(t *testing.T) {
+	t.Parallel()
+
+	var none *partitionkey.Template
+	assert.False(t, none.ReadsData())
+	for template, want := range map[string]bool{
+		"":               false,
+		`data.`:          false,
+		`metadata.topic`: false,
+		`data.id`:        true,
+	} {
+		compiled, err := partitionkey.New(template)
+		require.NoError(t, err)
+		assert.Equal(t, want, compiled.ReadsData(), template)
+	}
+
+	// With the data as the input, a path reads it whatever its name.
+	for template, want := range map[string]bool{
+		"":   false,
+		`id`: true,
+	} {
+		compiled, err := partitionkey.NewDataOnly(template)
+		require.NoError(t, err)
+		assert.Equal(t, want, compiled.ReadsData(), template)
+	}
+}
