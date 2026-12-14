@@ -246,6 +246,46 @@ func TestMCPSubscribeRefreshDeliveryStatus(t *testing.T) {
 		assert.Equal(t, "http_4xx", body.DeliveryStatus["lastError"], "a failure inside the window is read")
 	})
 
+	t.Run("a failure run clipped by the 30-day window leaves failedSince out", func(t *testing.T) {
+		h := newSubscribeTest(t, &stubVerifier{})
+		first := requireSubscribed(t, postMCP(h, mcpSubscribePath, subscribeParams()))
+		old := storedSubscription(t, h, first.ID)
+		old.CreatedAt = time.Now().Add(-90 * 24 * time.Hour)
+		require.NoError(t, h.tenantStore.UpsertDestination(t.Context(), *old))
+		seedMCPAttempt(t, h, first.ID, "a1", models.AttemptStatusFailed, "401", time.Now().Add(-45*24*time.Hour))
+		seedMCPAttempt(t, h, first.ID, "a2", models.AttemptStatusFailed, "401", time.Now().Add(-10*24*time.Hour))
+
+		resp := postMCP(h, mcpSubscribePath, subscribeParams())
+		requireSubscribed(t, resp)
+		var body struct {
+			DeliveryStatus map[string]any `json:"deliveryStatus"`
+		}
+		require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
+		assert.Equal(t, "http_4xx", body.DeliveryStatus["lastError"])
+		assert.NotContains(t, body.DeliveryStatus, "failedSince", "the run may reach back past the window")
+	})
+
+	t.Run("a success inside the window still dates a run on an old subscription", func(t *testing.T) {
+		h := newSubscribeTest(t, &stubVerifier{})
+		first := requireSubscribed(t, postMCP(h, mcpSubscribePath, subscribeParams()))
+		old := storedSubscription(t, h, first.ID)
+		old.CreatedAt = time.Now().Add(-90 * 24 * time.Hour)
+		require.NoError(t, h.tenantStore.UpsertDestination(t.Context(), *old))
+		success := time.Now().Add(-20 * 24 * time.Hour).Truncate(time.Second)
+		failure := time.Now().Add(-10 * 24 * time.Hour).Truncate(time.Second)
+		seedMCPAttempt(t, h, first.ID, "a1", models.AttemptStatusSuccess, "200", success)
+		seedMCPAttempt(t, h, first.ID, "a2", models.AttemptStatusFailed, "401", failure)
+
+		resp := postMCP(h, mcpSubscribePath, subscribeParams())
+		requireSubscribed(t, resp)
+		var body struct {
+			DeliveryStatus map[string]any `json:"deliveryStatus"`
+		}
+		require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
+		assert.Equal(t, failure.UTC().Format(time.RFC3339), body.DeliveryStatus["failedSince"])
+		assert.Equal(t, success.UTC().Format(time.RFC3339), body.DeliveryStatus["lastDeliveryAt"])
+	})
+
 	t.Run("a failure from before the subscription was created is ignored", func(t *testing.T) {
 		h := newSubscribeTest(t, &stubVerifier{})
 		got := refreshStatus(t, h, func(id string) {

@@ -126,8 +126,10 @@ const mcpDeliveryHistoryTimeout = time.Second
 func (h *MCPSubscribeHandlers) deliveryStatus(ctx context.Context, tenantID string, destination *models.Destination) *mcpDeliveryStatusInfo {
 	status := &mcpDeliveryStatusInfo{Active: destination.DisabledAt == nil}
 	since := destination.CreatedAt
+	clipped := false
 	if floor := time.Now().Add(-mcpDeliveryHistoryWindow); since.Before(floor) {
 		since = floor
+		clipped = true
 	}
 	ctx, cancel := context.WithTimeout(ctx, mcpDeliveryHistoryTimeout)
 	defer cancel()
@@ -146,14 +148,16 @@ func (h *MCPSubscribeHandlers) deliveryStatus(ctx context.Context, tenantID stri
 		)
 		return status
 	}
-	status.applyAttempts(resp.Data, mcpDeliveryHistoryLimit)
+	// The records are the subscription's whole history only when the page
+	// was not full and the window did not cut off its start.
+	status.applyAttempts(resp.Data, len(resp.Data) < mcpDeliveryHistoryLimit && !clipped)
 	return status
 }
 
-// applyAttempts fills the delivery history from records, newest first. limit
-// is the page size requested: fewer records than that means they are the whole
-// history.
-func (s *mcpDeliveryStatusInfo) applyAttempts(records []*logstore.AttemptRecord, limit int) {
+// applyAttempts fills the delivery history from records, newest first.
+// wholeHistory says the records reach back to the subscription's creation, so
+// a run of failures with no success before it started at the oldest record.
+func (s *mcpDeliveryStatusInfo) applyAttempts(records []*logstore.AttemptRecord, wholeHistory bool) {
 	s.historyKnown = true
 	var attempts []*models.Attempt
 	for _, r := range records {
@@ -173,9 +177,10 @@ func (s *mcpDeliveryStatusInfo) applyAttempts(records []*logstore.AttemptRecord,
 	s.LastError = mcpevents.DeliveryErrorCategory(attempts[0].Code)
 
 	// The run of failures ends at the last success, or at the start of the
-	// history. When the page is full and holds no success, the run may reach
-	// back further than the page, so failedSince is left out rather than
-	// guessed.
+	// history. When the records hold no success and are not the whole history
+	// (a full page, or a window that cut off an old subscription's start), the
+	// run may reach back further than the records, so failedSince is left out
+	// rather than guessed.
 	runStart := attempts[0].Time
 	for _, a := range attempts {
 		if a.Status != models.AttemptStatusFailed {
@@ -186,7 +191,7 @@ func (s *mcpDeliveryStatusInfo) applyAttempts(records []*logstore.AttemptRecord,
 		}
 		runStart = a.Time
 	}
-	if len(attempts) < limit {
+	if wholeHistory {
 		s.FailedSince = &runStart
 	}
 }
