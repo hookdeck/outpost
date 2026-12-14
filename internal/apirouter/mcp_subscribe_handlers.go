@@ -46,9 +46,10 @@ type mcpSubscribeResult struct {
 
 // mcpDeliveryStatusInfo is the SEP-3415 deliveryStatus of a refreshed
 // subscription. The delivery history fields are set only when the attempt log
-// was read (historyKnown): lastError then always appears, null when the latest
-// attempt succeeded, and is left out when the log could not be read, so a
-// client never takes "unknown" for "healthy".
+// was read (historyKnown). lastError is null only when the history is known
+// and the latest attempt did not fail. It is left out when the log could not
+// be read, and when the latest attempt failed with a code that fits no
+// category, so a client never takes "unknown" for "healthy".
 type mcpDeliveryStatusInfo struct {
 	Active         bool
 	LastDeliveryAt *time.Time
@@ -56,6 +57,7 @@ type mcpDeliveryStatusInfo struct {
 	LastError    string
 	FailedSince  *time.Time
 	historyKnown bool
+	latestFailed bool
 }
 
 func (s mcpDeliveryStatusInfo) MarshalJSON() ([]byte, error) {
@@ -73,15 +75,15 @@ func (s mcpDeliveryStatusInfo) MarshalJSON() ([]byte, error) {
 		v := s.FailedSince.UTC().Format(time.RFC3339)
 		out.FailedSince = &v
 	}
-	if s.historyKnown {
-		out.LastError = json.RawMessage("null")
-		if s.LastError != "" {
-			quoted, err := json.Marshal(s.LastError)
-			if err != nil {
-				return nil, err
-			}
-			out.LastError = quoted
+	switch {
+	case s.LastError != "":
+		quoted, err := json.Marshal(s.LastError)
+		if err != nil {
+			return nil, err
 		}
+		out.LastError = quoted
+	case s.historyKnown && !s.latestFailed:
+		out.LastError = json.RawMessage("null")
 	}
 	return json.Marshal(out)
 }
@@ -167,6 +169,7 @@ func (s *mcpDeliveryStatusInfo) applyAttempts(records []*logstore.AttemptRecord,
 		s.LastDeliveryAt = &t
 		return
 	}
+	s.latestFailed = true
 	s.LastError = mcpevents.DeliveryErrorCategory(attempts[0].Code)
 
 	// The run of failures ends at the last success, or at the start of the

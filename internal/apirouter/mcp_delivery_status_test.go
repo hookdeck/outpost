@@ -145,13 +145,12 @@ func TestMCPSubscribeRefreshDeliveryStatus(t *testing.T) {
 		assert.Equal(t, map[string]any{"active": true, "lastError": nil}, got)
 	})
 
-	t.Run("a failure code with no category reports lastError null", func(t *testing.T) {
+	t.Run("a failure code with no category leaves lastError out, so it never reads as healthy", func(t *testing.T) {
 		h := newSubscribeTest(t, &stubVerifier{})
 		got := refreshStatus(t, h, func(id string) {
 			seedMCPAttempt(t, h, id, "a1", models.AttemptStatusFailed, "ERR", at(0))
 		})
-		assert.Contains(t, got, "lastError")
-		assert.Nil(t, got["lastError"])
+		assert.Equal(t, map[string]any{"active": true, "failedSince": stamp(0)}, got)
 	})
 
 	t.Run("a log store error does not fail the renewal and leaves lastError out", func(t *testing.T) {
@@ -306,15 +305,14 @@ func TestMCPSubscribeRefreshDeliveryStatus(t *testing.T) {
 		assert.Nil(t, storedSubscription(t, h, first.ID).DisabledAt, "the renewal re-enables it")
 	})
 
-	t.Run("an uncategorised latest failure reports lastError null and still dates the failure run", func(t *testing.T) {
+	t.Run("an uncategorised latest failure leaves lastError out and still dates the failure run", func(t *testing.T) {
 		h := newSubscribeTest(t, &stubVerifier{})
 		got := refreshStatus(t, h, func(id string) {
 			seedMCPAttempt(t, h, id, "a1", models.AttemptStatusFailed, "401", at(0))
 			seedMCPAttempt(t, h, id, "a2", models.AttemptStatusFailed, "401", at(1))
 			seedMCPAttempt(t, h, id, "a3", models.AttemptStatusFailed, "ERR", at(2))
 		})
-		assert.Contains(t, got, "lastError")
-		assert.Nil(t, got["lastError"], "ERR fits no category")
+		assert.NotContains(t, got, "lastError", "ERR fits no category, and null would read as healthy")
 		assert.Equal(t, stamp(0), got["failedSince"], "failedSince counts every failed attempt, categorised or not")
 		assert.NotContains(t, got, "lastDeliveryAt")
 	})
