@@ -486,3 +486,41 @@ func TestMessageHandler_NacksAfterShutdown(t *testing.T) {
 	assert.True(t, mock.nacked.Load(), "a message the batcher no longer accepts is nacked")
 	assert.False(t, mock.acked.Load())
 }
+
+func TestBatchProcessor_MaxBytesFlushesBeforeItemCount(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		logger := testutil.CreateTestLogger(t)
+		logStore := &mockLogStore{}
+
+		newMsg := func() (*mockQueueMessage, *mqs.Message) {
+			event := testutil.EventFactory.Any()
+			attempt := testutil.AttemptFactory.Any()
+			return newMockMessage(models.LogEntry{Event: &event, Attempt: &attempt})
+		}
+		m1, msg1 := newMsg()
+		m2, msg2 := newMsg()
+		m3, msg3 := newMsg()
+
+		// Two messages reach the byte limit; the item count and the delay
+		// would not flush.
+		bp, err := logmq.NewBatchProcessor(ctx, logger, logStore, testAlertPipeline(t, &mockAlertEvaluator{}), logmq.BatchProcessorConfig{
+			ItemCountThreshold: 1000,
+			DelayThreshold:     time.Hour,
+			MaxBytes:           int64(len(msg1.Body) + len(msg2.Body)),
+		})
+		require.NoError(t, err)
+		defer shutdownBounded(t, bp)
+
+		require.NoError(t, bp.Add(ctx, msg1))
+		require.NoError(t, bp.Add(ctx, msg2))
+		require.NoError(t, bp.Add(ctx, msg3))
+		synctest.Wait()
+
+		assert.True(t, m1.acked.Load())
+		assert.True(t, m2.acked.Load())
+		assert.False(t, m3.acked.Load(), "third message waits for the next batch")
+		events, _ := logStore.getInserted()
+		assert.Len(t, events, 2)
+	})
+}
