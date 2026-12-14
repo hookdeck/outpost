@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	chdriver "github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/hookdeck/outpost/internal/clickhouse"
 	"github.com/hookdeck/outpost/internal/logstore/driver"
 	"github.com/hookdeck/outpost/internal/models"
@@ -23,6 +24,13 @@ var (
 	eventCursor   = driver.NewCursor("evt", driver.CursorFormatTimeIDMillis)
 	attemptCursor = driver.NewCursor("att", driver.CursorFormatTimeIDMillis)
 )
+
+// batchFlushBytes bounds the column buffers of an insert. The driver builds a
+// whole block in memory (growing each column by doubling), then encodes and
+// compresses it on Send. Flushing every ~1 MiB of appended data sends the rows
+// so far as a block of the same INSERT; below min_insert_block_size_bytes the
+// server squashes them into one part per table.
+const batchFlushBytes = 1 << 20
 
 type logStoreImpl struct {
 	chDB          clickhouse.DB
@@ -857,47 +865,8 @@ func (s *logStoreImpl) InsertMany(ctx context.Context, entries []*models.LogEntr
 	}
 
 	if len(eventMap) > 0 {
-		eventBatch, err := s.chDB.PrepareBatch(ctx,
-			fmt.Sprintf(`INSERT INTO %s (
-				event_id, tenant_id, matched_destination_ids, topic, eligible_for_retry, event_time, metadata, data
-			)`, s.eventsTable),
-		)
-		if err != nil {
-			return fmt.Errorf("prepare events batch failed: %w", err)
-		}
-		defer eventBatch.Close()
-
-		for _, e := range eventMap {
-			// Normalize nil metadata to an empty object so it round-trips as
-			// a non-nil empty map, consistent with the Postgres backend.
-			metadata := e.Metadata
-			if metadata == nil {
-				metadata = map[string]string{}
-			}
-			metadataJSON, err := json.Marshal(metadata)
-			if err != nil {
-				return fmt.Errorf("failed to marshal metadata: %w", err)
-			}
-			matched := e.MatchedDestinationIDs
-			if matched == nil {
-				matched = []string{}
-			}
-			if err := eventBatch.Append(
-				e.ID,
-				e.TenantID,
-				matched,
-				e.Topic,
-				e.EligibleForRetry,
-				e.Time,
-				string(metadataJSON),
-				e.Data,
-			); err != nil {
-				return fmt.Errorf("events batch append failed: %w", err)
-			}
-		}
-
-		if err := eventBatch.Send(); err != nil {
-			return fmt.Errorf("events batch send failed: %w", err)
+		if err := s.insertEvents(ctx, eventMap); err != nil {
+			return err
 		}
 	}
 
@@ -911,13 +880,14 @@ func (s *logStoreImpl) InsertMany(ctx context.Context, entries []*models.LogEntr
 	if err != nil {
 		return fmt.Errorf("prepare attempts batch failed: %w", err)
 	}
-	defer attemptBatch.Close()
+	defer attemptBatch.Abort()
 
+	var pending int
 	for _, entry := range entries {
 		event := entry.Event
 		a := entry.Attempt
 
-		// See event insert above: keep nil metadata as an empty object.
+		// Same as insertEvents: keep nil metadata as an empty object.
 		eventMetadata := event.Metadata
 		if eventMetadata == nil {
 			eventMetadata = map[string]string{}
@@ -952,13 +922,90 @@ func (s *logStoreImpl) InsertMany(ctx context.Context, entries []*models.LogEntr
 		); err != nil {
 			return fmt.Errorf("attempts batch append failed: %w", err)
 		}
+		if err := flushWhenFull(ctx, attemptBatch, &pending, len(event.Data)+len(metadataJSON)+len(responseDataJSON)); err != nil {
+			return fmt.Errorf("attempts batch flush failed: %w", err)
+		}
 	}
 
+	// Send on a cancelled ctx still commits the blocks flushed so far; Abort
+	// commits nothing.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("attempts batch send skipped: %w", err)
+	}
 	if err := attemptBatch.Send(); err != nil {
 		return fmt.Errorf("attempts batch send failed: %w", err)
 	}
 
 	return nil
+}
+
+func (s *logStoreImpl) insertEvents(ctx context.Context, eventMap map[[2]string]*models.Event) error {
+	eventBatch, err := s.chDB.PrepareBatch(ctx,
+		fmt.Sprintf(`INSERT INTO %s (
+			event_id, tenant_id, matched_destination_ids, topic, eligible_for_retry, event_time, metadata, data
+		)`, s.eventsTable),
+	)
+	if err != nil {
+		return fmt.Errorf("prepare events batch failed: %w", err)
+	}
+	defer eventBatch.Abort()
+
+	var pending int
+	for _, e := range eventMap {
+		// Normalize nil metadata to an empty object so it round-trips as
+		// a non-nil empty map, consistent with the Postgres backend.
+		metadata := e.Metadata
+		if metadata == nil {
+			metadata = map[string]string{}
+		}
+		metadataJSON, err := json.Marshal(metadata)
+		if err != nil {
+			return fmt.Errorf("failed to marshal metadata: %w", err)
+		}
+		matched := e.MatchedDestinationIDs
+		if matched == nil {
+			matched = []string{}
+		}
+		if err := eventBatch.Append(
+			e.ID,
+			e.TenantID,
+			matched,
+			e.Topic,
+			e.EligibleForRetry,
+			e.Time,
+			string(metadataJSON),
+			e.Data,
+		); err != nil {
+			return fmt.Errorf("events batch append failed: %w", err)
+		}
+		if err := flushWhenFull(ctx, eventBatch, &pending, len(e.Data)+len(metadataJSON)); err != nil {
+			return fmt.Errorf("events batch flush failed: %w", err)
+		}
+	}
+
+	// See the attempts batch: Send on a cancelled ctx would commit flushed blocks.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("events batch send skipped: %w", err)
+	}
+	if err := eventBatch.Send(); err != nil {
+		return fmt.Errorf("events batch send failed: %w", err)
+	}
+	return nil
+}
+
+// flushWhenFull adds n appended bytes to pending and, once they reach
+// batchFlushBytes, sends the rows buffered so far as one block of the same
+// INSERT. Flush does not watch ctx, so it is checked first.
+func flushWhenFull(ctx context.Context, batch chdriver.Batch, pending *int, n int) error {
+	*pending += n
+	if *pending < batchFlushBytes {
+		return nil
+	}
+	*pending = 0
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return batch.Flush()
 }
 
 func buildAttemptCursorCondition(compare, position string) (string, []any, error) {
