@@ -18,6 +18,7 @@ import (
 	"github.com/hookdeck/outpost/internal/destregistry/metadata"
 	"github.com/hookdeck/outpost/internal/destregistry/partitionkey"
 	"github.com/hookdeck/outpost/internal/models"
+	"github.com/hookdeck/outpost/internal/netguard"
 	"github.com/hookdeck/outpost/internal/proxychain"
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -57,6 +58,7 @@ type KafkaCredentials struct {
 type KafkaDestination struct {
 	*destregistry.BaseProvider
 	proxyDial proxychain.DialFunc
+	guard     *netguard.Guard
 }
 
 var _ destregistry.Provider = (*KafkaDestination)(nil)
@@ -68,6 +70,15 @@ type Option func(*KafkaDestination)
 func WithProxy(hops []*url.URL) Option {
 	return func(d *KafkaDestination) {
 		d.proxyDial = destregistry.ProxyDialFunc(hops)
+	}
+}
+
+// WithAddressGuard limits broker connections to the addresses the guard allows.
+// Like the webhook destination, it is ignored when a proxy is set: the proxy
+// resolves and connects to the broker, so it has to refuse private addresses.
+func WithAddressGuard(g *netguard.Guard) Option {
+	return func(d *KafkaDestination) {
+		d.guard = g
 	}
 }
 
@@ -197,7 +208,7 @@ func (d *KafkaDestination) CreatePublisher(ctx context.Context, destination *mod
 		kgo.SeedBrokers(config.Brokers...),
 		kgo.DefaultProduceTopic(config.Topic),
 		kgo.ClientID("outpost"),
-		kgo.Dialer(brokerDialer(d.proxyDial, config.UseTLS, dials)),
+		kgo.Dialer(brokerDialer(d.proxyDial, d.guard, config.UseTLS, dials)),
 		kgo.BrokerMaxReadBytes(maxBrokerReadBytes),
 		// kgo rejects a fetch limit above the read cap; the producer never fetches.
 		kgo.FetchMaxBytes(maxBrokerReadBytes),
@@ -268,10 +279,12 @@ func (d *dialErrs) since(t time.Time) error {
 
 // brokerDialer dials through the proxy chain when set, and runs TLS end to
 // end over the connection.
-func brokerDialer(proxyDial proxychain.DialFunc, useTLS bool, rec *dialErrs) func(ctx context.Context, network, addr string) (net.Conn, error) {
+func brokerDialer(proxyDial proxychain.DialFunc, guard *netguard.Guard, useTLS bool, rec *dialErrs) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	var base proxychain.DialFunc = (&net.Dialer{}).DialContext
 	if proxyDial != nil {
 		base = proxyDial
+	} else if guard != nil {
+		base = guard.DialContext
 	}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		ctx, cancel := context.WithTimeout(ctx, dialTimeout)

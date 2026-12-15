@@ -240,13 +240,21 @@ func RegisterDefault(registry destregistry.Registry, opts RegisterDefaultDestina
 	}
 	registry.RegisterProvider("azure_servicebus", azureServiceBus)
 
-	rabbitmq, err := destrabbitmq.New(loader, basePublisherOpts, destrabbitmq.WithProxy(proxy))
+	var brokerGuard *netguard.Guard
+	if opts.BlockPrivateAddresses {
+		allowlist, err := netguard.ParseAllowlist(opts.PrivateAddressAllowlist)
+		if err != nil {
+			return fmt.Errorf("private address allowlist: %w", err)
+		}
+		brokerGuard = &netguard.Guard{Allowlist: allowlist}
+	}
+	rabbitmq, err := destrabbitmq.New(loader, basePublisherOpts, destrabbitmq.WithProxy(proxy), destrabbitmq.WithAddressGuard(brokerGuard))
 	if err != nil {
 		return err
 	}
 	registry.RegisterProvider("rabbitmq", rabbitmq)
 
-	kafkaDest, err := destkafka.New(loader, basePublisherOpts, destkafka.WithProxy(proxy))
+	kafkaDest, err := destkafka.New(loader, basePublisherOpts, destkafka.WithProxy(proxy), destkafka.WithAddressGuard(brokerGuard))
 	if err != nil {
 		return err
 	}
