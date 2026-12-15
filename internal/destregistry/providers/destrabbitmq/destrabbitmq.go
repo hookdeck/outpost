@@ -12,6 +12,7 @@ import (
 	"github.com/hookdeck/outpost/internal/destregistry"
 	"github.com/hookdeck/outpost/internal/destregistry/metadata"
 	"github.com/hookdeck/outpost/internal/models"
+	"github.com/hookdeck/outpost/internal/netguard"
 	"github.com/hookdeck/outpost/internal/proxychain"
 	"github.com/rabbitmq/amqp091-go"
 )
@@ -19,6 +20,7 @@ import (
 type RabbitMQDestination struct {
 	*destregistry.BaseProvider
 	proxyDial proxychain.DialFunc
+	guard     *netguard.Guard
 }
 
 type RabbitMQDestinationConfig struct {
@@ -41,6 +43,15 @@ type Option func(*RabbitMQDestination)
 func WithProxy(hops []*url.URL) Option {
 	return func(d *RabbitMQDestination) {
 		d.proxyDial = destregistry.ProxyDialFunc(hops)
+	}
+}
+
+// WithAddressGuard limits broker connections to the addresses the guard allows.
+// Like the webhook destination, it is ignored when a proxy is set: the proxy
+// resolves and connects to the broker, so it has to refuse private addresses.
+func WithAddressGuard(g *netguard.Guard) Option {
+	return func(d *RabbitMQDestination) {
+		d.guard = g
 	}
 }
 
@@ -92,6 +103,7 @@ func (d *RabbitMQDestination) CreatePublisher(ctx context.Context, destination *
 		host:          host,
 		exchange:      config.Exchange,
 		proxyDial:     d.proxyDial,
+		guard:         d.guard,
 		lock:          make(chan struct{}, 1),
 	}, nil
 }
@@ -139,6 +151,7 @@ type RabbitMQPublisher struct {
 	exchange string
 	// proxyDial, when set, opens the broker connection through a proxy chain.
 	proxyDial proxychain.DialFunc
+	guard     *netguard.Guard
 	conn      *amqp091.Connection
 	channel   *amqp091.Channel
 	// lock guards conn and channel. A channel rather than a mutex so a
@@ -255,7 +268,7 @@ func (p *RabbitMQPublisher) ensureConnection(ctx context.Context) error {
 	}
 
 	// Create new connection
-	conn, err := connect(ctx, p.url, p.proxyDial)
+	conn, err := connect(ctx, p.url, p.proxyDial, p.guard)
 	if err != nil {
 		return fmt.Errorf("failed to connect to RabbitMQ: %w", err)
 	}
@@ -283,7 +296,7 @@ func (p *RabbitMQPublisher) ensureConnection(ctx context.Context) error {
 // connect opens the connection within ctx: the TCP dial, TLS and AMQP
 // handshakes all stop at ctx's deadline or the URL's connection_timeout
 // (default 30s), whichever comes first. A nil dialContext dials directly.
-func connect(ctx context.Context, amqpURL string, dialContext proxychain.DialFunc) (*amqp091.Connection, error) {
+func connect(ctx context.Context, amqpURL string, dialContext proxychain.DialFunc, guard *netguard.Guard) (*amqp091.Connection, error) {
 	uri, err := amqp091.ParseURI(amqpURL)
 	if err != nil {
 		return nil, err
@@ -296,6 +309,9 @@ func connect(ctx context.Context, amqpURL string, dialContext proxychain.DialFun
 	defer cancel()
 	if dialContext == nil {
 		dialContext = (&net.Dialer{}).DialContext
+		if guard != nil {
+			dialContext = guard.DialContext
+		}
 	}
 	// The deadline bounds the TLS and AMQP handshakes; cancel cuts them
 	// short too.
