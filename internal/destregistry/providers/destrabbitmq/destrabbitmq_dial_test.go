@@ -3,6 +3,7 @@ package destrabbitmq_test
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"sync"
@@ -246,4 +247,75 @@ func TestRabbitMQPublisher_CanceledMidHandshakeNacks(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Nil(t, delivery)
 	assert.Less(t, time.Since(start), 2*time.Second, "the handshake stops at cancel, not at the 30s connection timeout")
+}
+
+func TestRabbitMQPublisher_ReservedCharactersInCredentials(t *testing.T) {
+	t.Parallel()
+	for _, password := range []string{"p%zz-secret", "p/a#ss-secret", "p@ss:w?rd-secret"} {
+		t.Run(password, func(t *testing.T) {
+			t.Parallel()
+			broker, accepted := newCountingSilentBroker(t)
+			provider, err := destrabbitmq.New(testutil.Registry.MetadataLoader(), nil)
+			require.NoError(t, err)
+			destination := testutil.DestinationFactory.Any(
+				testutil.DestinationFactory.WithType("rabbitmq"),
+				testutil.DestinationFactory.WithConfig(map[string]string{
+					"server_url": broker,
+					"exchange":   "test-exchange",
+				}),
+				testutil.DestinationFactory.WithCredentials(map[string]string{
+					"username": "us@er",
+					"password": password,
+				}),
+			)
+			publisher, err := provider.CreatePublisher(context.Background(), &destination)
+			require.NoError(t, err)
+			t.Cleanup(func() { publisher.Close() })
+
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+			event := testutil.EventFactory.Any()
+			delivery, err := publisher.Publish(ctx, &event)
+			require.Error(t, err)
+
+			select {
+			case <-accepted:
+			default:
+				t.Fatalf("the publisher never dialed the broker: %v", err)
+			}
+			require.NotNil(t, delivery)
+			assert.Equal(t, "timeout", delivery.Code)
+			assert.NotContains(t, fmt.Sprint(delivery.Response), "secret")
+			assert.NotContains(t, err.Error(), "secret")
+		})
+	}
+}
+
+func TestRabbitMQPublisher_InvalidServerURLHidesCredentials(t *testing.T) {
+	t.Parallel()
+	provider, err := destrabbitmq.New(testutil.Registry.MetadataLoader(), nil)
+	require.NoError(t, err)
+	destination := testutil.DestinationFactory.Any(
+		testutil.DestinationFactory.WithType("rabbitmq"),
+		testutil.DestinationFactory.WithConfig(map[string]string{
+			"server_url": "localhost:abc",
+			"exchange":   "test-exchange",
+		}),
+		testutil.DestinationFactory.WithCredentials(map[string]string{
+			"username": "guest",
+			"password": "p@ss-secret",
+		}),
+	)
+	publisher, err := provider.CreatePublisher(context.Background(), &destination)
+	require.NoError(t, err)
+	t.Cleanup(func() { publisher.Close() })
+
+	event := testutil.EventFactory.Any()
+	delivery, err := publisher.Publish(context.Background(), &event)
+	require.Error(t, err)
+	require.NotNil(t, delivery)
+	assert.Equal(t, "failed", delivery.Status)
+	assert.Contains(t, fmt.Sprint(delivery.Response), "invalid server URL")
+	assert.NotContains(t, fmt.Sprint(delivery.Response), "secret")
+	assert.NotContains(t, err.Error(), "secret")
 }
