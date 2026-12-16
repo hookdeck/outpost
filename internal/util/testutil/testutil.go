@@ -106,6 +106,10 @@ func NewSynctestRedis(t *testing.T) (*miniredis.Miniredis, *internalredis.RedisC
 	cfg := &internalredis.RedisConfig{
 		Host: "127.0.0.1",
 		Port: 6379,
+		// Keep logmq's 25 concurrent attempts off the pool wait path even on
+		// one or two CPUs. go-redis reuses wait timers across clients, but a
+		// timer channel created in one synctest bubble cannot be used in another.
+		PoolSize: 32,
 		Dialer: func(context.Context, string, string) (net.Conn, error) {
 			mu.Lock()
 			defer mu.Unlock()
