@@ -3,6 +3,7 @@ package partitionkey
 import (
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/hookdeck/outpost/internal/destregistry"
 	"github.com/hookdeck/outpost/internal/destregistry/safejmespath"
@@ -88,7 +89,7 @@ func (t *Template) Evaluate(payload map[string]interface{}, fallbackKey string) 
 		}
 		return v, nil
 	case float64:
-		return fmt.Sprintf("%g", v), nil
+		return strconv.FormatFloat(v, 'f', -1, 64), nil
 	case int:
 		return fmt.Sprintf("%d", v), nil
 	case bool:

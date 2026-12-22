@@ -59,6 +59,23 @@ func TestAWSS3Publisher_Format(t *testing.T) {
 	assert.Equal(t, expectedChecksum, *input.ChecksumSHA256)
 }
 
+// A numeric id in the event data is written in the object key as it appears in
+// the event, not in exponent notation.
+func TestAWSS3Publisher_NumberKey(t *testing.T) {
+	publisher := destawss3.NewAWSS3Publisher(
+		destregistry.NewBasePublisher(),
+		nil,
+		"my-bucket",
+		"data.id",
+		"STANDARD",
+	)
+	event := models.Event{ID: "event-123", Data: json.RawMessage(`{"id":1234567}`)}
+
+	input, err := publisher.Format(context.Background(), &event)
+	require.NoError(t, err)
+	assert.Equal(t, "1234567", *input.Key)
+}
+
 // With no key_template, or an empty one, the provider falls back to its own
 // default key. That key has to name the event, so two events of one topic
 // stamped with the same time go to two objects instead of one overwriting the
