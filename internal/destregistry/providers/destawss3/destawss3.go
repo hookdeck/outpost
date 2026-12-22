@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -254,7 +255,7 @@ func (p *AWSS3Publisher) makeKey(event *models.Event, metadata map[string]string
 	case string:
 		key = v
 	case float64:
-		key = fmt.Sprintf("%g", v)
+		key = strconv.FormatFloat(v, 'f', -1, 64)
 	case int:
 		key = fmt.Sprintf("%d", v)
 	case bool:

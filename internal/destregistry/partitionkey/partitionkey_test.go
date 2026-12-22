@@ -1,6 +1,7 @@
 package partitionkey_test
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/hookdeck/outpost/internal/destregistry/partitionkey"
@@ -129,6 +130,24 @@ func TestNew_Validate(t *testing.T) {
 	assert.NoError(t, err)
 	_, err = partitionkey.New(`map(&a, data.b)`)
 	assert.Error(t, err)
+}
+
+// Numbers come out of the event JSON as float64. They must be written in plain
+// decimal, as they appear in the event, not in exponent notation.
+func TestEvaluate_NumberKeys(t *testing.T) {
+	t.Parallel()
+
+	template, err := partitionkey.New("data.id")
+	require.NoError(t, err)
+
+	for _, number := range []string{"123", "1234567", "-9876543210", "12.5"} {
+		var payload map[string]interface{}
+		require.NoError(t, json.Unmarshal([]byte(`{"data":{"id":`+number+`}}`), &payload))
+
+		key, err := template.Evaluate(payload, "fallback")
+		require.NoError(t, err)
+		assert.Equal(t, number, key)
+	}
 }
 
 func TestTemplate_ReadsData(t *testing.T) {
