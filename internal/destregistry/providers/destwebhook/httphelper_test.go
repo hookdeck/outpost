@@ -4,9 +4,13 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/hookdeck/outpost/internal/destregistry"
@@ -217,4 +221,17 @@ func TestExecuteHTTPRequest_ClosesResponseBody(t *testing.T) {
 			assert.True(t, closed, "response body should be closed")
 		})
 	}
+}
+
+func TestClassifyNetworkError_AddressUnavailable(t *testing.T) {
+	t.Parallel()
+
+	dialError := func(errno syscall.Errno) error {
+		return &url.Error{Op: "Post", URL: "https://example.com/hook", Err: &net.OpError{
+			Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", errno),
+		}}
+	}
+
+	assert.Equal(t, "address_unavailable", destwebhook.ClassifyNetworkError(dialError(syscall.EADDRNOTAVAIL)))
+	assert.Equal(t, "network_error", destwebhook.ClassifyNetworkError(dialError(syscall.EACCES)))
 }
