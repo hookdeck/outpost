@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"syscall"
 
 	"github.com/hookdeck/outpost/internal/destregistry"
 	"github.com/hookdeck/outpost/internal/netguard"
@@ -139,6 +140,7 @@ func ExecuteHTTPRequest(ctx context.Context, client *http.Client, req *http.Requ
 //
 // Error codes and their meanings:
 //   - address_not_allowed: Address is private and not allowlisted
+//   - address_unavailable: No local address or port available on the sending host (e.g. ephemeral ports exhausted)
 //   - dns_error:           Domain doesn't exist or DNS lookup failed
 //   - connection_refused:  Server not running or rejecting connections
 //   - connection_reset:    Connection was dropped by the server (reset, or closed before a response)
@@ -160,6 +162,10 @@ func ClassifyNetworkError(err error) string {
 	// reset also arrives this way, since the proxy closes its side of the tunnel.
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return "connection_reset"
+	}
+
+	if errors.Is(err, syscall.EADDRNOTAVAIL) {
+		return "address_unavailable"
 	}
 
 	errStr := err.Error()
