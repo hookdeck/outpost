@@ -644,6 +644,12 @@ func scanAttemptRecords(rows clickhouse.Rows) ([]attemptRecordWithPosition, erro
 }
 
 func (s *logStoreImpl) RetrieveEvent(ctx context.Context, req driver.RetrieveEventRequest) (*models.Event, error) {
+	return retrieveByWindow("event_time", func(window string, windowArgs []any) (*models.Event, error) {
+		return s.retrieveEventInWindow(ctx, req, window, windowArgs)
+	})
+}
+
+func (s *logStoreImpl) retrieveEventInWindow(ctx context.Context, req driver.RetrieveEventRequest, window string, windowArgs []any) (*models.Event, error) {
 	var conditions []string
 	var args []any
 
@@ -654,6 +660,9 @@ func (s *logStoreImpl) RetrieveEvent(ctx context.Context, req driver.RetrieveEve
 
 	conditions = append(conditions, "event_id = ?")
 	args = append(args, req.EventID)
+
+	conditions = append(conditions, window)
+	args = append(args, windowArgs...)
 
 	whereClause := strings.Join(conditions, " AND ")
 
@@ -710,6 +719,12 @@ func (s *logStoreImpl) RetrieveEvent(ctx context.Context, req driver.RetrieveEve
 }
 
 func (s *logStoreImpl) RetrieveAttempt(ctx context.Context, req driver.RetrieveAttemptRequest) (*driver.AttemptRecord, error) {
+	return retrieveByWindow("attempt_time", func(window string, windowArgs []any) (*driver.AttemptRecord, error) {
+		return s.retrieveAttemptInWindow(ctx, req, window, windowArgs)
+	})
+}
+
+func (s *logStoreImpl) retrieveAttemptInWindow(ctx context.Context, req driver.RetrieveAttemptRequest, window string, windowArgs []any) (*driver.AttemptRecord, error) {
 	var conditions []string
 	var args []any
 
@@ -720,6 +735,9 @@ func (s *logStoreImpl) RetrieveAttempt(ctx context.Context, req driver.RetrieveA
 
 	conditions = append(conditions, "attempt_id = ?")
 	args = append(args, req.AttemptID)
+
+	conditions = append(conditions, window)
+	args = append(args, windowArgs...)
 
 	whereClause := strings.Join(conditions, " AND ")
 
