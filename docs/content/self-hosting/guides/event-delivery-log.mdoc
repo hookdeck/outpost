@@ -39,6 +39,20 @@ How much log you accumulate depends on your event volume, payload sizes, and ret
 
 Switching backends later means migrating your existing log data, so it's worth deciding before you accumulate history.
 
+### Replicated ClickHouse
+
+By default Outpost creates its ClickHouse tables with `ReplacingMergeTree`, which keeps the data on the server that received it. To run several replicas, each holding all the log data, set `CLICKHOUSE_REPLICATED=true`. The migrations then create the tables with `ReplicatedReplacingMergeTree` and the migrations table with `ReplicatedMergeTree`.
+
+The setting needs:
+
+- ClickHouse Keeper or ZooKeeper, configured on every replica.
+- A database created with the `Replicated` database engine on every replica before the migrations run, for example `CREATE DATABASE outpost ENGINE = Replicated('/clickhouse/databases/outpost', '{shard}', '{replica}')`. The database engine carries the migrations' DDL to every replica, so Outpost needs no `ON CLUSTER` clause.
+- The `{shard}` and `{replica}` macros, which most ClickHouse operators and Helm charts define. The tables use the server's default replication path.
+
+Replication is asynchronous: a read from a replica other than the one that received the insert can miss rows written in the last moments.
+
+The setting applies to tables the migrations create. It doesn't convert tables that already exist; to replicate an existing installation, convert its tables with ClickHouse's own tools before setting it.
+
 ## Retention
 
 Retention determines how long event history stays queryable through the API and the tenant user portal, and how long an event remains available for manual retry. It's a product decision as much as a storage one: a seven day retention means your tenants can't retry anything older than a week.

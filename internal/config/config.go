@@ -505,6 +505,7 @@ type ClickHouseConfig struct {
 	Password   string `yaml:"password" env:"CLICKHOUSE_PASSWORD" desc:"Password for ClickHouse authentication." required:"N"`
 	Database   string `yaml:"database" env:"CLICKHOUSE_DATABASE" desc:"Database name in ClickHouse to use." required:"N"`
 	TLSEnabled bool   `yaml:"tls_enabled" env:"CLICKHOUSE_TLS_ENABLED" desc:"Enable TLS for ClickHouse connection." required:"N"`
+	Replicated bool   `yaml:"replicated" env:"CLICKHOUSE_REPLICATED" desc:"Create the log tables with replicated engines (ReplicatedReplacingMergeTree) so that every replica holds the data. The database must use the Replicated database engine. Applies to tables the migrations create, not to existing tables." required:"N"`
 
 	MaxOpenConns       int `yaml:"max_open_conns" env:"CLICKHOUSE_MAX_OPEN_CONNS" desc:"Maximum number of open connections in the ClickHouse connection pool. 0 uses the client default (10)." required:"N"`
 	DialTimeoutSeconds int `yaml:"dial_timeout_seconds" env:"CLICKHOUSE_DIAL_TIMEOUT_SECONDS" desc:"Seconds to wait when opening a ClickHouse connection or waiting for a free one from the pool. Default: 10" required:"N"`
@@ -806,6 +807,7 @@ func (c *Config) ToMigratorOpts() migrator.MigrationOpts {
 			Database:     c.ClickHouse.Database,
 			DeploymentID: c.DeploymentID,
 			TLSEnabled:   c.ClickHouse.TLSEnabled,
+			Replicated:   c.ClickHouse.Replicated,
 		},
 	}
 }

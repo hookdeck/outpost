@@ -271,6 +271,9 @@ type MigrationOptsCH struct {
 	Database     string
 	DeploymentID string
 	TLSEnabled   bool
+	// The database must use the Replicated database engine, or the DDL reaches
+	// only the replica the migrator is connected to.
+	Replicated bool
 }
 
 type MigrationOpts struct {
@@ -304,7 +307,7 @@ func (opts *MigrationOpts) getDriver() (source.Driver, error) {
 		if opts.CH.DeploymentID != "" {
 			prefix = opts.CH.DeploymentID + "_"
 		}
-		src := newDeploymentSource(chMigrations, "migrations/clickhouse", prefix)
+		src := newDeploymentSource(chMigrations, "migrations/clickhouse", prefix, opts.CH.Replicated)
 		d, err := iofs.New(src, ".")
 		if err != nil {
 			return nil, fmt.Errorf("failed to create clickhouse migration source: %w", err)
@@ -340,11 +343,18 @@ func (opts *MigrationOpts) databaseURL() string {
 	if opts.CH.Addr != "" {
 		// clickhouse-go v1 (used by golang-migrate) expects credentials as query params.
 		// MergeTree engine is used for broader compatibility (TinyLog is not supported everywhere).
-		connURL := fmt.Sprintf("clickhouse://%s/%s?username=%s&password=%s&x-multi-statement=true&x-migrations-table-engine=MergeTree",
+		// With replication the migrations table is replicated too, so every replica
+		// sees the same schema version.
+		migrationsTableEngine := "MergeTree"
+		if opts.CH.Replicated {
+			migrationsTableEngine = "ReplicatedMergeTree"
+		}
+		connURL := fmt.Sprintf("clickhouse://%s/%s?username=%s&password=%s&x-multi-statement=true&x-migrations-table-engine=%s",
 			opts.CH.Addr,
 			opts.CH.Database,
 			url.QueryEscape(opts.CH.Username),
-			url.QueryEscape(opts.CH.Password))
+			url.QueryEscape(opts.CH.Password),
+			migrationsTableEngine)
 		if opts.CH.TLSEnabled {
 			connURL += "&secure=true"
 		}
@@ -357,20 +367,26 @@ func (opts *MigrationOpts) databaseURL() string {
 	return ""
 }
 
-// deploymentSource wraps an embed.FS and replaces {deployment_prefix} placeholders
-// in SQL files with the actual deployment prefix. This enables multiple deployments
-// to share the same ClickHouse database with isolated table names.
+// deploymentSource wraps an embed.FS and replaces placeholders in SQL files:
+// {deployment_prefix} with the deployment prefix, so multiple deployments can
+// share the same ClickHouse database with isolated table names, and
+// {replicated} with "Replicated" or nothing, which selects the replicated
+// variant of a MergeTree engine.
 type deploymentSource struct {
-	fsys   embed.FS
-	subdir string
-	prefix string
+	fsys     embed.FS
+	subdir   string
+	replacer *strings.Replacer
 }
 
-func newDeploymentSource(fsys embed.FS, subdir, prefix string) *deploymentSource {
+func newDeploymentSource(fsys embed.FS, subdir, prefix string, replicated bool) *deploymentSource {
+	enginePrefix := ""
+	if replicated {
+		enginePrefix = "Replicated"
+	}
 	return &deploymentSource{
-		fsys:   fsys,
-		subdir: subdir,
-		prefix: prefix,
+		fsys:     fsys,
+		subdir:   subdir,
+		replacer: strings.NewReplacer("{deployment_prefix}", prefix, "{replicated}", enginePrefix),
 	}
 }
 
@@ -406,7 +422,7 @@ func (d *deploymentSource) Open(name string) (fs.File, error) {
 		if err != nil {
 			return nil, err
 		}
-		replaced := strings.ReplaceAll(string(content), "{deployment_prefix}", d.prefix)
+		replaced := d.replacer.Replace(string(content))
 		return &deploymentFile{
 			Reader: strings.NewReader(replaced),
 			info:   &deploymentFileInfo{name: info.Name(), size: int64(len(replaced)), mode: info.Mode(), modTime: info.ModTime()},
