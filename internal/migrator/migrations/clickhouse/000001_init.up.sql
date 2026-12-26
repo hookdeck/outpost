@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS {deployment_prefix}events (
     INDEX idx_destination_id destination_id TYPE bloom_filter GRANULARITY 1,
     INDEX idx_event_id event_id TYPE bloom_filter GRANULARITY 1,
     INDEX idx_topic topic TYPE bloom_filter GRANULARITY 1
-) ENGINE = ReplacingMergeTree
+) ENGINE = {replicated}ReplacingMergeTree
 PARTITION BY toYYYYMM(event_time)
 ORDER BY (event_time, event_id);
 
@@ -52,6 +52,6 @@ CREATE TABLE IF NOT EXISTS {deployment_prefix}attempts (
     INDEX idx_attempt_id attempt_id TYPE bloom_filter GRANULARITY 1,
     INDEX idx_topic topic TYPE bloom_filter GRANULARITY 1,
     INDEX idx_status status TYPE set(100) GRANULARITY 1
-) ENGINE = ReplacingMergeTree
+) ENGINE = {replicated}ReplacingMergeTree
 PARTITION BY toYYYYMM(attempt_time)
 ORDER BY (attempt_time, attempt_id);

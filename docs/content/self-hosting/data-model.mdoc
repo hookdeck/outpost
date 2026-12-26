@@ -116,7 +116,7 @@ Managed by the migration tool to track the applied schema version. Don't edit it
 
 ### ClickHouse
 
-Both tables use the `ReplacingMergeTree` engine. Rows with the same sorting key are deduplicated during background merges, so a retried insert can briefly appear twice before the merge runs. Both tables are partitioned by month.
+Both tables use the `ReplacingMergeTree` engine, or `ReplicatedReplacingMergeTree` with `CLICKHOUSE_REPLICATED=true`. Rows with the same sorting key are deduplicated during background merges, so a retried insert can briefly appear twice before the merge runs. Both tables are partitioned by month.
 
 When `CLICKHOUSE_LOG_RETENTION_TTL_DAYS` is set, Outpost applies it as a table TTL on `event_time` for `events` and `attempt_time` for `attempts`.
 
