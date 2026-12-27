@@ -83,6 +83,7 @@ log_max_concurrency: 1 # Max number of log messages to process concurrently
 ## Log Batcher
 log_batch_threshold_seconds: 10 # Time to wait before sending a batch of logs (env: LOG_BATCH_THRESHOLD_SECONDS)
 log_batch_size: 1000 # Maximum number of logs to include in a batch (env: LOG_BATCH_SIZE)
+log_batch_max_bytes: 33554432 # Write a batch once its queued messages reach this many bytes; 0 = no byte limit (env: LOG_BATCH_MAX_BYTES)
 
 ## Portal
 portal:

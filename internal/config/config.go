@@ -109,6 +109,7 @@ type Config struct {
 	// Log batcher configuration
 	LogBatchThresholdSeconds int `yaml:"log_batch_threshold_seconds" env:"LOG_BATCH_THRESHOLD_SECONDS" desc:"Maximum time in seconds to buffer logs before flushing them to storage, if batch size is not reached." required:"N"`
 	LogBatchSize             int `yaml:"log_batch_size" env:"LOG_BATCH_SIZE" desc:"Maximum number of log entries to batch together before writing to storage." required:"N"`
+	LogBatchMaxBytes         int `yaml:"log_batch_max_bytes" env:"LOG_BATCH_MAX_BYTES" desc:"Size in bytes of queued log messages at which a batch is written, before LOG_BATCH_SIZE or the delay is reached; a batch can exceed it by its last message. Default 33554432 (32 MiB); 0 disables the byte limit." required:"N"`
 
 	DisableTelemetry bool `yaml:"disable_telemetry" env:"DISABLE_TELEMETRY" desc:"Global flag to disable all telemetry (anonymous usage statistics to Hookdeck and error reporting to Sentry). If true, overrides 'telemetry.disabled'." required:"N"`
 
@@ -224,6 +225,7 @@ func (c *Config) InitDefaults() {
 	c.DeliveryIdempotencyKeyTTL = 3600 // 1 hour
 	c.LogBatchThresholdSeconds = 10
 	c.LogBatchSize = 1000
+	c.LogBatchMaxBytes = 32 << 20
 
 	// Set defaults for Destinations config
 	c.Destinations = DestinationsConfig{

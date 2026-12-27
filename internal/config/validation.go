@@ -61,6 +61,10 @@ func (c *Config) Validate(flags Flags) error {
 		return err
 	}
 
+	if err := c.validateLogBatchMaxBytes(); err != nil {
+		return err
+	}
+
 	if err := c.validateRetryConfiguration(); err != nil {
 		return err
 	}
@@ -287,6 +291,13 @@ func (c *Config) validateRetryConfiguration() error {
 func (c *Config) validateMaxEventSize() error {
 	if c.MaxEventSizeBytes < 0 {
 		return fmt.Errorf("config validation error: max_event_size_bytes must not be negative, got %d", c.MaxEventSizeBytes)
+	}
+	return nil
+}
+
+func (c *Config) validateLogBatchMaxBytes() error {
+	if c.LogBatchMaxBytes < 0 {
+		return fmt.Errorf("config validation error: log_batch_max_bytes must not be negative, got %d", c.LogBatchMaxBytes)
 	}
 	return nil
 }

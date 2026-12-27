@@ -37,6 +37,12 @@ func (r *recorder) sizes() []int {
 	return sizes
 }
 
+func (r *recorder) batchesCopy() [][]int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([][]int(nil), r.batches...)
+}
+
 func TestNew_Validates(t *testing.T) {
 	t.Parallel()
 	noop := func(context.Context, []int) {}
@@ -340,4 +346,89 @@ func TestBatcher_CloseDuringTimerFlushes(t *testing.T) {
 			t.Fatal("Close did not return")
 		}
 	}
+}
+
+func TestBatcher_FlushesAtMaxBytes(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var r recorder
+		size := func(i int) int64 { return int64(i) }
+		b, err := batcher.NewSized(batcher.Config{MaxItems: 100, MaxBytes: 10, MaxWait: time.Hour}, size, r.flush)
+		require.NoError(t, err)
+		defer b.Close()
+
+		// 4+4 = 8 < 10, +4 = 12 >= 10: flush 3 items. 30 alone reaches the
+		// limit: a batch of one. 1, 2 stay pending.
+		for _, i := range []int{4, 4, 4, 30, 1, 2} {
+			require.NoError(t, b.Add(t.Context(), i))
+		}
+		synctest.Wait()
+		assert.ElementsMatch(t, []int{3, 1}, r.sizes())
+
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		assert.ElementsMatch(t, []int{3, 1, 2}, r.sizes())
+	})
+}
+
+func TestBatcher_MaxItemsStillCapsWithMaxBytes(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var r recorder
+		size := func(int) int64 { return 1 }
+		b, err := batcher.NewSized(batcher.Config{MaxItems: 2, MaxBytes: 1000, MaxWait: time.Hour}, size, r.flush)
+		require.NoError(t, err)
+		defer b.Close()
+
+		for i := range 5 {
+			require.NoError(t, b.Add(t.Context(), i))
+		}
+		synctest.Wait()
+		assert.Equal(t, []int{2, 2}, r.sizes())
+	})
+}
+
+func TestBatcher_MaxBytesNeedsSize(t *testing.T) {
+	t.Parallel()
+	noop := func(context.Context, []int) {}
+	_, err := batcher.New(batcher.Config{MaxBytes: 10, MaxWait: time.Second}, noop)
+	assert.Error(t, err)
+}
+
+func TestBatcher_MaxBytesSplitsBacklog(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var r recorder
+		release := make(chan struct{})
+		size := func(i int) int64 { return int64(i) }
+		b, err := batcher.NewSized(batcher.Config{MaxBytes: 10, MaxWait: time.Hour, MaxInFlight: 1}, size, func(ctx context.Context, items []int) {
+			r.flush(ctx, items)
+			<-release
+		})
+		require.NoError(t, err)
+		defer b.Close()
+
+		require.NoError(t, b.Add(t.Context(), 10)) // flush 1 starts and blocks
+		synctest.Wait()
+
+		// 6+6+6 = 18 piles up while the only slot is taken.
+		require.NoError(t, b.Add(t.Context(), 6))
+		for range 2 {
+			go func() { assert.NoError(t, b.Add(t.Context(), 6)) }()
+		}
+		synctest.Wait()
+
+		close(release)
+		synctest.Wait()
+		// The backlog is split at the limit: [6 6], and 6 stays pending.
+		assert.Equal(t, [][]int{{10}, {6, 6}}, r.batchesCopy())
+
+		// The leftover counts 6: 6+3 does not fill a batch, 6+3+1 does.
+		require.NoError(t, b.Add(t.Context(), 3))
+		synctest.Wait()
+		assert.Len(t, r.batchesCopy(), 2)
+		require.NoError(t, b.Add(t.Context(), 1))
+		synctest.Wait()
+		assert.Equal(t, [][]int{{10}, {6, 6}, {6, 3, 1}}, r.batchesCopy())
+	})
 }
