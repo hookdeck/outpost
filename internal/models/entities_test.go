@@ -720,6 +720,72 @@ func TestMatchFilter(t *testing.T) {
 			expected: true,
 		},
 		{
+			// The example in docs/content/features/filter.mdoc.
+			name: "filter with $not operator on a field passes other values",
+			filter: models.Filter{
+				"data": map[string]any{
+					"type": map[string]any{
+						"$not": map[string]any{"$in": []any{"order.cancelled", "order.refunded"}},
+					},
+				},
+			},
+			event:    baseEvent,
+			expected: true,
+		},
+		{
+			name: "filter with $not operator on a field rejects a negated value",
+			filter: models.Filter{
+				"data": map[string]any{
+					"type": map[string]any{
+						"$not": map[string]any{"$in": []any{"order.cancelled", "order.created"}},
+					},
+				},
+			},
+			event:    baseEvent,
+			expected: false,
+		},
+		{
+			name: "filter with $and operator on a field checks a $or next to it",
+			filter: models.Filter{
+				"data": map[string]any{
+					"type": map[string]any{
+						"$and": []any{map[string]any{"$startsWith": "invoice."}},
+						"$or":  []any{"order.created"},
+					},
+				},
+			},
+			event:    baseEvent,
+			expected: false,
+		},
+		{
+			name: "filter with $not operator on a field also checks conditions next to it",
+			filter: models.Filter{
+				"data": map[string]any{
+					"type": map[string]any{
+						"$not":        "order.cancelled",
+						"$startsWith": "invoice.",
+					},
+				},
+			},
+			event:    baseEvent,
+			expected: false,
+		},
+		{
+			name: "filter with $and operator on a field",
+			filter: models.Filter{
+				"data": map[string]any{
+					"type": map[string]any{
+						"$and": []any{
+							map[string]any{"$startsWith": "order."},
+							map[string]any{"$endsWith": ".created"},
+						},
+					},
+				},
+			},
+			event:    baseEvent,
+			expected: true,
+		},
+		{
 			name: "filter with $startsWith operator",
 			filter: models.Filter{
 				"data": map[string]any{

@@ -1,5 +1,7 @@
 package simplejsonmatch
 
+import "maps"
+
 // Match checks if the input JSON matches the given schema.
 // Returns true if the input matches the schema, false otherwise.
 func Match(input, schema any) bool {
@@ -130,6 +132,29 @@ func recursivelyMatchValue(input, schema any) bool {
 		}
 		if _, ok := toMap(input); ok {
 			return true // Object doesn't match primitive
+		}
+	}
+
+	// Handle $not and $and on a field before looking at the type of the input,
+	// then check the conditions next to them.
+	if schemaMap, ok := toMap(schema); ok {
+		rest := maps.Clone(schemaMap)
+		if notSchema, hasNot := rest[OpNot]; hasNot {
+			if !recursivelyMatchValue(input, notSchema) {
+				return true // Negated condition matches
+			}
+			delete(rest, OpNot)
+		}
+		if andSlice, ok := toSlice(rest[OpAnd]); ok {
+			for _, condSchema := range andSlice {
+				if recursivelyMatchValue(input, condSchema) {
+					return true // A condition in $and doesn't match
+				}
+			}
+			delete(rest, OpAnd)
+		}
+		if len(rest) < len(schemaMap) {
+			return len(rest) > 0 && recursivelyMatchValue(input, rest)
 		}
 	}
 
