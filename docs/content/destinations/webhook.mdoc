@@ -360,5 +360,21 @@ A second signature in your previous format, sent alongside the primary one while
 | `DESTINATIONS_WEBHOOK_MAX_RESPONSE_BODY_BYTES` | `131072` (128 KiB) | Max bytes of the destination's response body stored on the delivery attempt. Set to `0` to disable the cap. |
 
 Outpost stores the destination's response body on each delivery attempt so it's visible in the event log. A very large response can make the attempt log exceed the event queue's per-message size limit — that delivery then fails to record and is retried indefinitely. `DESTINATIONS_WEBHOOK_MAX_RESPONSE_BODY_BYTES` bounds the stored body; it defaults to `131072` (128 KiB), sized against the strictest per-message limits of supported queues (256 KiB for SQS and Azure Service Bus standard tier) while leaving room for the event payload. Responses larger than the limit are replaced with a placeholder (`Response body exceeded <N> bytes and was not stored`) rather than truncated, so the rest of the attempt is logged normally. Tune it to your queue's per-message limit minus your typical event payload size, or set `0` to store the full body with no limit.
+
+### Retry-After
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `DESTINATIONS_WEBHOOK_RESPECT_RETRY_AFTER` | `false` | Honour `Retry-After` on 429 and 503 responses when scheduling the next retry. |
+| `DESTINATIONS_WEBHOOK_RETRY_AFTER_MAX_SECONDS` | `0` (auto) | Longest delay a `Retry-After` header can set. `0` uses the longest delay of the retry policy: the largest `RETRY_SCHEDULE` entry, or the last exponential backoff delay. At most 9999999, the retry scheduler's limit. |
+
+By default, a failed attempt is retried after the delay of the [retry schedule](/docs/outpost/features/event-delivery), whatever the response says. With `DESTINATIONS_WEBHOOK_RESPECT_RETRY_AFTER` set to `true`, a 429 or 503 response with a valid `Retry-After` header delays the next automatic retry:
+
+- The header can be a number of seconds (`Retry-After: 120`) or an HTTP date (`Retry-After: Tue, 29 Dec 2026 12:05:00 GMT`).
+- The retry waits the longer of the schedule's delay and the header's delay, capped at `DESTINATIONS_WEBHOOK_RETRY_AFTER_MAX_SECONDS`. The header never makes a retry sooner than the schedule.
+- The attempt's response data records the delay taken from the header as `retry_after_seconds`.
+- A missing, invalid or negative header, a date in the past, or another status code leaves the schedule unchanged.
+
+The attempt still counts as a failed attempt: it uses one of the `MAX_RETRY_LIMIT` retries and counts toward the consecutive failures that disable a destination.
 {% /tab %}
 {% /tabs %}
