@@ -51,6 +51,10 @@ type ErrDestinationPublishAttempt struct {
 	NonRetryable bool
 	// SkipFailureCount: the failure is left out of the consecutive-failure count.
 	SkipFailureCount bool
+	// RetryAfter: the destination asked to wait at least this long before the
+	// next attempt. The automatic retry waits the longer of this and the retry
+	// schedule's delay. Zero: no request.
+	RetryAfter time.Duration
 }
 
 var _ error = &ErrDestinationPublishAttempt{}

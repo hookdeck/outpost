@@ -146,6 +146,8 @@ type WebhookDestination struct {
 	signingSecretTemplate    *template.Template
 	maxResponseBodyBytes     int
 	followRedirects          bool
+	respectRetryAfter        bool
+	retryAfterMax            time.Duration
 
 	// httpClient is shared by every publisher this provider creates. Nothing
 	// in its configuration varies per destination — user agent, proxy and the
@@ -245,6 +247,16 @@ func WithMaxResponseBodyBytes(maxBytes int) Option {
 func WithFollowRedirects(follow bool) Option {
 	return func(w *WebhookDestination) {
 		w.followRedirects = follow
+	}
+}
+
+// WithRetryAfter makes a 429 or 503 response's Retry-After header delay the
+// next automatic retry, up to maxDelay. Off by default: the retry schedule
+// alone times retries.
+func WithRetryAfter(respect bool, maxDelay time.Duration) Option {
+	return func(w *WebhookDestination) {
+		w.respectRetryAfter = respect
+		w.retryAfterMax = maxDelay
 	}
 }
 
@@ -656,6 +668,8 @@ func (d *WebhookDestination) CreatePublisher(ctx context.Context, destination *m
 		customHeaders:        config.CustomHeaders,
 		credentialHeaders:    config.CredentialHeaders,
 		maxResponseBodyBytes: d.maxResponseBodyBytes,
+		respectRetryAfter:    d.respectRetryAfter,
+		retryAfterMax:        d.retryAfterMax,
 	}, nil
 }
 
@@ -1091,6 +1105,8 @@ type WebhookPublisher struct {
 	customHeaders        map[string]string
 	credentialHeaders    map[string]string
 	maxResponseBodyBytes int
+	respectRetryAfter    bool
+	retryAfterMax        time.Duration
 	// bodyString is set when a template reads the body as a string, so Format
 	// builds one. Otherwise the body is signed from its bytes.
 	bodyString bool
@@ -1113,6 +1129,9 @@ func (p *WebhookPublisher) Publish(ctx context.Context, event *models.Event) (*d
 	}
 
 	result := ExecuteHTTPRequest(ctx, p.httpClient, httpReq, "webhook", p.maxResponseBodyBytes)
+	if p.respectRetryAfter {
+		applyRetryAfter(result, p.retryAfterMax, time.Now())
+	}
 	return result.Delivery, result.Error
 }
 

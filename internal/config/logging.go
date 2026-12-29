@@ -171,6 +171,8 @@ func (c *Config) LogConfigurationSummary() []zap.Field {
 		zap.String("destinations_webhook_timestamp_header", webhookHeaderSummary(webhookCfg.TimestampHeader)),
 		zap.String("destinations_webhook_topic_header", webhookHeaderSummary(webhookCfg.TopicHeader)),
 		zap.Bool("destinations_webhook_follow_redirects", webhookCfg.FollowRedirects),
+		zap.Bool("destinations_webhook_respect_retry_after", webhookCfg.RespectRetryAfter),
+		zap.Duration("destinations_webhook_retry_after_max", webhookCfg.RetryAfterMax),
 
 		// Destinations - AWS EventBridge
 		zap.String("destinations_aws_eventbridge_source", c.Destinations.AWSEventBridge.Source),

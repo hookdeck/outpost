@@ -207,6 +207,10 @@ func (c *Config) validatePortal() error {
 // validateDestinations fails boot on a malformed proxy chain so a bad hop
 // never reaches the delivery path, and on an EventBridge source that AWS
 // would reject on every publish.
+// maxRetryAfterMaxSeconds is the longest delay the retry scheduler accepts
+// (RSMQ's limit). A longer Retry-After would fail to schedule its retry.
+const maxRetryAfterMaxSeconds = 9999999
+
 func (c *Config) validateDestinations() error {
 	if _, err := proxychain.Parse(c.Destinations.ProxyURL); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidDestinationsProxyURL, err)
@@ -216,6 +220,9 @@ func (c *Config) validateDestinations() error {
 	}
 	if _, err := netguard.ParseAllowlist(c.Destinations.PrivateAddressAllowlist); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidPrivateAddressAllowlist, err)
+	}
+	if s := c.Destinations.Webhook.RetryAfterMaxSeconds; s < 0 || s > maxRetryAfterMaxSeconds {
+		return fmt.Errorf("%w: DESTINATIONS_WEBHOOK_RETRY_AFTER_MAX_SECONDS must be from 0 (auto) to %d", ErrInvalidWebhookRetryAfterMax, maxRetryAfterMaxSeconds)
 	}
 	switch source := c.Destinations.AWSEventBridge.Source; {
 	case source == "":

@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	destregistrydefault "github.com/hookdeck/outpost/internal/destregistry/providers"
 	"github.com/hookdeck/outpost/internal/destregistry/providers/destwebhook"
@@ -31,6 +32,9 @@ func (c *DestinationsConfig) ToConfig(cfg *Config) destregistrydefault.RegisterD
 	webhook := c.Webhook.toConfig()
 	if strings.TrimSpace(webhook.ProxyURL) == "" {
 		webhook.ProxyURL = c.ProxyURL
+	}
+	if c.Webhook.RetryAfterMaxSeconds == 0 {
+		webhook.RetryAfterMax = cfg.longestRetryDelay()
 	}
 
 	return destregistrydefault.RegisterDefaultDestinationOptions{
@@ -100,6 +104,8 @@ type DestinationWebhookConfig struct {
 	SigningSecretTemplate    string `yaml:"signing_secret_template" env:"DESTINATIONS_WEBHOOK_SIGNING_SECRET_TEMPLATE" desc:"Go template for generating webhook signing secrets. Available variables: {{.RandomHex}} (64-char hex), {{.RandomBase64}} (base64-encoded), {{.RandomAlphanumeric}} (32-char alphanumeric). Defaults to 'whsec_{{.RandomHex}}'. Only applies to 'default' mode." required:"N"`
 	MaxResponseBodyBytes     int    `yaml:"max_response_body_bytes" env:"DESTINATIONS_WEBHOOK_MAX_RESPONSE_BODY_BYTES" desc:"Maximum size in bytes of a destination's response body stored on the delivery attempt. Responses larger than this are replaced with a placeholder so the attempt log stays under the event queue's per-message size limit (oversized log messages fail to publish and retry indefinitely). Default: 131072 (128 KiB). Set to 0 to disable the cap." required:"N"`
 	FollowRedirects          bool   `yaml:"follow_redirects" env:"DESTINATIONS_WEBHOOK_FOLLOW_REDIRECTS" desc:"If true, webhook deliveries follow redirects (up to 10). Defaults to false: a 3xx response fails the attempt." required:"N"`
+	RespectRetryAfter        bool   `yaml:"respect_retry_after" env:"DESTINATIONS_WEBHOOK_RESPECT_RETRY_AFTER" desc:"If true, a 429 or 503 response with a valid Retry-After header (seconds or an HTTP date) delays the next automatic retry to at least that long, up to DESTINATIONS_WEBHOOK_RETRY_AFTER_MAX_SECONDS. It never makes a retry sooner than the retry schedule. The attempt still counts toward the retry limit and consecutive failures. Defaults to false." required:"N"`
+	RetryAfterMaxSeconds     int    `yaml:"retry_after_max_seconds" env:"DESTINATIONS_WEBHOOK_RETRY_AFTER_MAX_SECONDS" desc:"Longest delay in seconds a Retry-After header can set when DESTINATIONS_WEBHOOK_RESPECT_RETRY_AFTER is true. 0 or unset uses the longest delay of the retry policy: the largest RETRY_SCHEDULE entry, or the last exponential backoff delay. At most 9999999, the retry scheduler's limit. Default: 0 (auto)." required:"N"`
 
 	Compat DestinationWebhookCompatConfig `yaml:"compat" desc:"A second signature sent alongside the primary one, so receivers verifying an older scheme keep working while they migrate."`
 }
@@ -188,6 +194,8 @@ func (c *DestinationWebhookConfig) toConfig() *destregistrydefault.DestWebhookCo
 		SigningSecretTemplate:    c.SigningSecretTemplate,
 		MaxResponseBodyBytes:     c.MaxResponseBodyBytes,
 		FollowRedirects:          c.FollowRedirects,
+		RespectRetryAfter:        c.RespectRetryAfter,
+		RetryAfterMax:            time.Duration(c.RetryAfterMaxSeconds) * time.Second,
 	}
 	if c.Mode == "standard" {
 		applyStandardWebhooks(cfg)

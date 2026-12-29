@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/hookdeck/outpost/internal/destregistry"
 	"github.com/hookdeck/outpost/internal/destregistry/providers/destawseventbridge"
@@ -52,6 +53,8 @@ type DestWebhookConfig struct {
 	SigningSecretTemplate    string
 	MaxResponseBodyBytes     int
 	FollowRedirects          bool
+	RespectRetryAfter        bool
+	RetryAfterMax            time.Duration
 	SignatureSecretEncoding  string
 	SignatureSecretPrefix    string
 	Compat                   *destwebhook.CompatSignatureConfig
@@ -163,6 +166,7 @@ func RegisterDefault(registry destregistry.Registry, opts RegisterDefaultDestina
 			destwebhook.WithSigningSecretTemplate(opts.Webhook.SigningSecretTemplate),
 			destwebhook.WithMaxResponseBodyBytes(opts.Webhook.MaxResponseBodyBytes),
 			destwebhook.WithFollowRedirects(opts.Webhook.FollowRedirects),
+			destwebhook.WithRetryAfter(opts.Webhook.RespectRetryAfter, opts.Webhook.RetryAfterMax),
 			destwebhook.WithSecretEncoding(opts.Webhook.SignatureSecretEncoding, opts.Webhook.SignatureSecretPrefix),
 			destwebhook.WithCompatSignature(opts.Webhook.Compat),
 		)

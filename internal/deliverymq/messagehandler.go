@@ -234,6 +234,7 @@ func (h *messageHandler) handleError(msg *mqs.Message, err error) error {
 type retryOutcome struct {
 	scheduled      bool
 	backoff        time.Duration
+	retryAfter     time.Duration
 	scheduleFailed bool
 	canceled       bool
 	cancelFailed   bool
@@ -273,6 +274,7 @@ func (h *messageHandler) doHandle(ctx context.Context, task models.DeliveryTask,
 		if errors.As(err, &pubErr) {
 			retry.nonRetryable = pubErr.NonRetryable
 			retry.skipFailureCount = pubErr.SkipFailureCount
+			retry.retryAfter = pubErr.RetryAfter
 		}
 
 		if h.shouldScheduleRetry(task, maxRetries, pubErr) {
@@ -282,7 +284,7 @@ func (h *messageHandler) doHandle(ctx context.Context, task models.DeliveryTask,
 			// means manual retries automatically override any pending automatic retry
 			// without needing an explicit cancel — the new tier's delay takes effect
 			// and the old scheduled retry is gone in a single operation.
-			backoff, retryErr := h.scheduleRetry(ctx, task, retryBackoff, attempt.Time)
+			backoff, retryErr := h.scheduleRetry(ctx, task, retryBackoff, pubErr.RetryAfter, attempt.Time)
 			retry.backoff = backoff
 			if retryErr != nil {
 				retry.scheduleFailed = true
@@ -354,6 +356,9 @@ func (h *messageHandler) logDeliveryResult(ctx context.Context, task *models.Del
 	}
 	if retry.scheduled {
 		fields = append(fields, zap.Int64("retry_backoff_ms", retry.backoff.Milliseconds()))
+		if retry.retryAfter > 0 {
+			fields = append(fields, zap.Int64("retry_after_ms", retry.retryAfter.Milliseconds()))
+		}
 	}
 	if retry.scheduleFailed {
 		fields = append(fields, zap.Bool("retry_schedule_failed", true))
@@ -462,10 +467,12 @@ func (h *messageHandler) shouldNackDeliveryError(err error) bool {
 	return true // Nack other delivery errors
 }
 
-func (h *messageHandler) scheduleRetry(ctx context.Context, task models.DeliveryTask, retryBackoff backoff.Backoff, attemptTime time.Time) (time.Duration, error) {
+// scheduleRetry schedules the next attempt after the retry schedule's delay, or
+// after retryAfter (the destination's Retry-After) when that is longer.
+func (h *messageHandler) scheduleRetry(ctx context.Context, task models.DeliveryTask, retryBackoff backoff.Backoff, retryAfter time.Duration, attemptTime time.Time) (time.Duration, error) {
 	// Attempt is 1-indexed; backoff schedule is 0-indexed.
 	// Clamp to 0 to safely handle any leftover Attempt=0 in-flight tasks.
-	backoffDuration := retryBackoff.Duration(max(task.Attempt-1, 0))
+	backoffDuration := max(retryBackoff.Duration(max(task.Attempt-1, 0)), retryAfter)
 
 	retryTask := RetryTaskFromDeliveryTask(task, attemptTime)
 	retryTaskStr, err := retryTask.ToString()
