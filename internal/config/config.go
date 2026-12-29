@@ -146,6 +146,7 @@ var (
 	ErrMissingAESSecret               = errors.New("config validation error: AES encryption secret is required")
 	ErrInvalidPortalProxyURL          = errors.New("config validation error: invalid portal proxy url")
 	ErrInvalidWebhookProxyURL         = errors.New("config validation error: invalid webhook proxy url")
+	ErrInvalidWebhookRetryAfterMax    = errors.New("config validation error: invalid webhook retry after max")
 	ErrInvalidAWSEventBridgeSource    = errors.New("config validation error: invalid aws eventbridge source")
 	ErrInvalidDestinationsProxyURL    = errors.New("config validation error: invalid destinations proxy url")
 	ErrInvalidPrivateAddressAllowlist = errors.New("config validation error: invalid private address allowlist")
@@ -673,6 +674,24 @@ func (c *Config) ConfigFilePath() string {
 func (c *Config) GetRetryBackoff() (backoff.Backoff, int) {
 	b, limit := c.retryBackoff()
 	return c.floorBackoff(b), limit
+}
+
+// longestRetryDelay is the longest wait between two attempts under the global
+// retry policy (GetRetryBackoff). Zero when there are no retries.
+func (c *Config) longestRetryDelay() time.Duration {
+	b, limit := c.GetRetryBackoff()
+	if len(c.RetrySchedule) == 0 {
+		// Exponential delays only grow, so the last one is the longest.
+		if limit <= 0 {
+			return 0
+		}
+		return b.Duration(limit - 1)
+	}
+	var longest time.Duration
+	for i := range c.RetrySchedule {
+		longest = max(longest, b.Duration(i))
+	}
+	return longest
 }
 
 func (c *Config) floorBackoff(b backoff.Backoff) backoff.Backoff {

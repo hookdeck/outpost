@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hookdeck/outpost/internal/config"
 	destregistrydefault "github.com/hookdeck/outpost/internal/destregistry/providers"
@@ -491,6 +492,95 @@ destinations:
 			assert.NoError(t, err)
 			assert.Equal(t, tt.want, cfg.Destinations.Webhook.FollowRedirects)
 			assert.Equal(t, tt.want, cfg.Destinations.ToConfig(cfg).Webhook.FollowRedirects)
+		})
+	}
+}
+
+func TestDestinationWebhookRetryAfter(t *testing.T) {
+	tests := []struct {
+		name        string
+		files       map[string][]byte
+		envVars     map[string]string
+		wantRespect bool
+		wantMax     time.Duration
+	}{
+		{
+			name:        "default is off, cap is the last exponential delay",
+			files:       map[string][]byte{},
+			envVars:     map[string]string{},
+			wantRespect: false,
+			wantMax:     15360 * time.Second, // 30s x 2^9, the 10th retry of the default policy
+		},
+		{
+			name: "yaml config",
+			files: map[string][]byte{
+				"config.yaml": []byte(`
+destinations:
+  webhook:
+    respect_retry_after: true
+    retry_after_max_seconds: 600
+`),
+			},
+			envVars:     map[string]string{"CONFIG": "config.yaml"},
+			wantRespect: true,
+			wantMax:     600 * time.Second,
+		},
+		{
+			name:  "env config",
+			files: map[string][]byte{},
+			envVars: map[string]string{
+				"DESTINATIONS_WEBHOOK_RESPECT_RETRY_AFTER":     "true",
+				"DESTINATIONS_WEBHOOK_RETRY_AFTER_MAX_SECONDS": "900",
+			},
+			wantRespect: true,
+			wantMax:     900 * time.Second,
+		},
+		{
+			name:  "auto cap is the largest RETRY_SCHEDULE entry",
+			files: map[string][]byte{},
+			envVars: map[string]string{
+				"DESTINATIONS_WEBHOOK_RESPECT_RETRY_AFTER": "true",
+				"RETRY_SCHEDULE": "60,7200,3600",
+			},
+			wantRespect: true,
+			wantMax:     7200 * time.Second,
+		},
+		{
+			name:  "auto cap is at least LOG_BATCH_THRESHOLD_SECONDS",
+			files: map[string][]byte{},
+			envVars: map[string]string{
+				"DESTINATIONS_WEBHOOK_RESPECT_RETRY_AFTER": "true",
+				"RETRY_SCHEDULE":              "1,2",
+				"LOG_BATCH_THRESHOLD_SECONDS": "10",
+			},
+			wantRespect: true,
+			wantMax:     10 * time.Second,
+		},
+		{
+			name:  "no retries leaves no room for a Retry-After",
+			files: map[string][]byte{},
+			envVars: map[string]string{
+				"DESTINATIONS_WEBHOOK_RESPECT_RETRY_AFTER": "true",
+				"MAX_RETRY_LIMIT":                          "0",
+			},
+			wantRespect: true,
+			wantMax:     0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockOS := &mockOS{
+				files:   tt.files,
+				envVars: tt.envVars,
+			}
+
+			cfg, err := config.ParseWithoutValidation(config.Flags{}, mockOS)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantRespect, cfg.Destinations.Webhook.RespectRetryAfter)
+			webhook := cfg.Destinations.ToConfig(cfg).Webhook
+			assert.Equal(t, tt.wantRespect, webhook.RespectRetryAfter)
+			assert.Equal(t, tt.wantMax, webhook.RetryAfterMax)
 		})
 	}
 }

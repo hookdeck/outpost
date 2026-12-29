@@ -316,6 +316,33 @@ func TestMisc(t *testing.T) {
 			wantErr: config.ErrInvalidWebhookProxyURL,
 		},
 		{
+			name: "negative webhook retry after max is rejected",
+			config: func() *config.Config {
+				c := validConfig()
+				c.Destinations.Webhook.RetryAfterMaxSeconds = -1
+				return c
+			}(),
+			wantErr: config.ErrInvalidWebhookRetryAfterMax,
+		},
+		{
+			name: "webhook retry after max above the scheduler's limit is rejected",
+			config: func() *config.Config {
+				c := validConfig()
+				c.Destinations.Webhook.RetryAfterMaxSeconds = 10000000
+				return c
+			}(),
+			wantErr: config.ErrInvalidWebhookRetryAfterMax,
+		},
+		{
+			name: "webhook retry after max at the scheduler's limit is valid",
+			config: func() *config.Config {
+				c := validConfig()
+				c.Destinations.Webhook.RetryAfterMaxSeconds = 9999999
+				return c
+			}(),
+			wantErr: nil,
+		},
+		{
 			name: "custom EventBridge source is valid",
 			config: func() *config.Config {
 				c := validConfig()

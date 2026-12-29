@@ -111,6 +111,8 @@ destinations:
     # signature_encoding: hex
     # signature_algorithm: hmac-sha256
     # follow_redirects: false # Follow redirects (up to 10) on webhook deliveries
+    # respect_retry_after: false # Honour Retry-After on 429 and 503 responses when scheduling retries
+    # retry_after_max_seconds: 0 # Longest delay Retry-After can set; 0 uses the longest retry delay
 
 ## MCP Events
 # Experimental. Enables the MCP subscribe endpoints.
